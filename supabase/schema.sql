@@ -1,0 +1,304 @@
+-- ============================================================================
+-- DomiCentral Colombia PWA — Esquema Completo de Base de Datos (Supabase / PostgreSQL)
+-- Zona horaria operativa: America/Bogota (UTC-5) | Moneda: COP (enteros sin centavos)
+-- ============================================================================
+
+CREATE EXTENSION IF NOT EXISTS "pgcrypto";
+
+-- Secuencia legible para códigos de pedido (#1041, #1042, ...)
+CREATE SEQUENCE IF NOT EXISTS public.orders_code_seq
+  START WITH 1041
+  INCREMENT BY 1;
+
+-- ============================================================================
+-- 1. TABLA: profiles (Administradores de Central y Repartidores)
+-- ============================================================================
+CREATE TABLE IF NOT EXISTS public.profiles (
+  id UUID PRIMARY KEY REFERENCES auth.users(id) ON DELETE CASCADE,
+  full_name text,
+  phone text,
+  role text NOT NULL DEFAULT 'driver' CHECK (role IN ('admin', 'driver')),
+  vehicle_plate text,
+  is_online boolean NOT NULL DEFAULT false,
+  last_lat double precision,
+  last_lng double precision,
+  last_location_at timestamptz,
+  commission_rate numeric(4,2) NOT NULL DEFAULT 0.20 CHECK (commission_rate >= 0 AND commission_rate <= 1),
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_profiles_role_online
+  ON public.profiles (role, is_online);
+
+-- Trigger opcional para sincronizar nuevos usuarios de Supabase Auth con public.profiles
+CREATE OR REPLACE FUNCTION public.handle_new_user()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+BEGIN
+  INSERT INTO public.profiles (id, full_name, phone, role, vehicle_plate, commission_rate)
+  VALUES (
+    NEW.id,
+    COALESCE(NEW.raw_user_meta_data->>'full_name', split_part(NEW.email, '@', 1)),
+    NEW.raw_user_meta_data->>'phone',
+    CASE
+      WHEN NEW.raw_user_meta_data->>'role' IN ('admin', 'driver') THEN NEW.raw_user_meta_data->>'role'
+      ELSE 'driver'
+    END,
+    NEW.raw_user_meta_data->>'vehicle_plate',
+    COALESCE((NEW.raw_user_meta_data->>'commission_rate')::numeric(4,2), 0.20)
+  )
+  ON CONFLICT (id) DO NOTHING;
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS on_auth_user_created ON auth.users;
+CREATE TRIGGER on_auth_user_created
+  AFTER INSERT ON auth.users
+  FOR EACH ROW EXECUTE FUNCTION public.handle_new_user();
+
+-- ============================================================================
+-- 2. TABLA: orders (Pedidos / Domicilios)
+-- ============================================================================
+CREATE TABLE IF NOT EXISTS public.orders (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  order_code text NOT NULL DEFAULT ('#' || nextval('public.orders_code_seq')::text),
+  client_name text,
+  client_phone text,
+  pickup_address text NOT NULL,
+  pickup_lat double precision,
+  pickup_lng double precision,
+  delivery_address text NOT NULL,
+  delivery_lat double precision,
+  delivery_lng double precision,
+  notes text,
+  delivery_fee integer NOT NULL CHECK (delivery_fee >= 0),
+  cash_to_collect integer NOT NULL DEFAULT 0 CHECK (cash_to_collect >= 0),
+  payment_method text NOT NULL DEFAULT 'efectivo' CHECK (payment_method IN ('efectivo', 'transferencia', 'pagado')),
+  dispatch_mode text NOT NULL DEFAULT 'first_come' CHECK (dispatch_mode IN ('first_come', 'nearest')),
+  status text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'accepted', 'picked_up', 'delivered', 'cancelled')),
+  driver_id UUID NULL REFERENCES public.profiles(id) ON DELETE SET NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  accepted_at timestamptz,
+  picked_up_at timestamptz,
+  delivered_at timestamptz
+);
+
+CREATE INDEX IF NOT EXISTS idx_orders_status_created
+  ON public.orders (status, created_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_orders_driver_status
+  ON public.orders (driver_id, status);
+
+CREATE INDEX IF NOT EXISTS idx_orders_delivered_at
+  ON public.orders (delivered_at DESC);
+
+-- ============================================================================
+-- 3. TABLA: order_offers (Ofertas secuenciales de 25s para modo "nearest")
+-- ============================================================================
+CREATE TABLE IF NOT EXISTS public.order_offers (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+  order_id UUID NOT NULL REFERENCES public.orders(id) ON DELETE CASCADE,
+  driver_id UUID NOT NULL REFERENCES public.profiles(id) ON DELETE CASCADE,
+  status text NOT NULL DEFAULT 'offered' CHECK (status IN ('offered', 'rejected', 'expired', 'accepted')),
+  expires_at timestamptz NOT NULL,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_order_offers_order_status
+  ON public.order_offers (order_id, status);
+
+CREATE INDEX IF NOT EXISTS idx_order_offers_driver_status
+  ON public.order_offers (driver_id, status, expires_at);
+
+-- ============================================================================
+-- 4. SEGURIDAD ROW LEVEL SECURITY (RLS)
+-- ============================================================================
+ALTER TABLE public.profiles ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.orders ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.order_offers ENABLE ROW LEVEL SECURITY;
+
+-- Función auxiliar sin recursión para verificar si el usuario autenticado es admin
+CREATE OR REPLACE FUNCTION public.is_admin()
+RETURNS boolean
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = public
+AS $$
+  SELECT EXISTS (
+    SELECT 1
+    FROM public.profiles
+    WHERE id = auth.uid()
+      AND role = 'admin'
+  );
+$$;
+
+-- Políticas en profiles
+DROP POLICY IF EXISTS "profiles_admin_all" ON public.profiles;
+CREATE POLICY "profiles_admin_all"
+  ON public.profiles
+  FOR ALL
+  TO authenticated
+  USING (public.is_admin())
+  WITH CHECK (public.is_admin());
+
+DROP POLICY IF EXISTS "profiles_authenticated_select" ON public.profiles;
+CREATE POLICY "profiles_authenticated_select"
+  ON public.profiles
+  FOR SELECT
+  TO authenticated
+  USING (true);
+
+DROP POLICY IF EXISTS "profiles_driver_update_own" ON public.profiles;
+CREATE POLICY "profiles_driver_update_own"
+  ON public.profiles
+  FOR UPDATE
+  TO authenticated
+  USING (id = auth.uid())
+  WITH CHECK (id = auth.uid());
+
+-- Políticas en orders
+DROP POLICY IF EXISTS "orders_admin_all" ON public.orders;
+CREATE POLICY "orders_admin_all"
+  ON public.orders
+  FOR ALL
+  TO authenticated
+  USING (public.is_admin())
+  WITH CHECK (public.is_admin());
+
+DROP POLICY IF EXISTS "orders_driver_select_pending_or_own" ON public.orders;
+CREATE POLICY "orders_driver_select_pending_or_own"
+  ON public.orders
+  FOR SELECT
+  TO authenticated
+  USING (
+    status = 'pending'
+    OR driver_id = auth.uid()
+  );
+
+DROP POLICY IF EXISTS "orders_driver_update_own" ON public.orders;
+CREATE POLICY "orders_driver_update_own"
+  ON public.orders
+  FOR UPDATE
+  TO authenticated
+  USING (driver_id = auth.uid())
+  WITH CHECK (driver_id = auth.uid());
+
+-- Políticas en order_offers
+DROP POLICY IF EXISTS "order_offers_admin_all" ON public.order_offers;
+CREATE POLICY "order_offers_admin_all"
+  ON public.order_offers
+  FOR ALL
+  TO authenticated
+  USING (public.is_admin())
+  WITH CHECK (public.is_admin());
+
+DROP POLICY IF EXISTS "order_offers_driver_select_own" ON public.order_offers;
+CREATE POLICY "order_offers_driver_select_own"
+  ON public.order_offers
+  FOR SELECT
+  TO authenticated
+  USING (driver_id = auth.uid());
+
+DROP POLICY IF EXISTS "order_offers_driver_update_own" ON public.order_offers;
+CREATE POLICY "order_offers_driver_update_own"
+  ON public.order_offers
+  FOR UPDATE
+  TO authenticated
+  USING (driver_id = auth.uid())
+  WITH CHECK (driver_id = auth.uid());
+
+-- ============================================================================
+-- 5. FUNCIÓN RPC ATÓMICA CRÍTICA: accept_order (Control de Concurrencia FOR UPDATE)
+-- ============================================================================
+CREATE OR REPLACE FUNCTION public.accept_order(
+  p_order_id UUID,
+  p_driver_id UUID
+)
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_order public.orders%ROWTYPE;
+  v_has_valid_offer boolean;
+  v_has_other_active_offer boolean;
+BEGIN
+  -- Bloqueo pesimista a nivel de fila para evitar condición de carrera entre repartidores
+  SELECT *
+  INTO v_order
+  FROM public.orders
+  WHERE id = p_order_id
+  FOR UPDATE;
+
+  IF NOT FOUND OR v_order.status <> 'pending' THEN
+    RETURN jsonb_build_object(
+      'success', false,
+      'message', 'Este pedido ya fue tomado por otro repartidor'
+    );
+  END IF;
+
+  -- Si el pedido está en modo "nearest", validar oferta vigente para este repartidor o ausencia de candidato activo
+  IF v_order.dispatch_mode = 'nearest' THEN
+    SELECT EXISTS (
+      SELECT 1
+      FROM public.order_offers
+      WHERE order_id = p_order_id
+        AND driver_id = p_driver_id
+        AND status = 'offered'
+        AND expires_at > now()
+    ) INTO v_has_valid_offer;
+
+    SELECT EXISTS (
+      SELECT 1
+      FROM public.order_offers
+      WHERE order_id = p_order_id
+        AND driver_id <> p_driver_id
+        AND status = 'offered'
+        AND expires_at > now()
+    ) INTO v_has_other_active_offer;
+
+    IF NOT v_has_valid_offer AND v_has_other_active_offer THEN
+      RETURN jsonb_build_object(
+        'success', false,
+        'message', 'Este pedido ya fue tomado por otro repartidor'
+      );
+    END IF;
+  END IF;
+
+  -- Asignar atómicamente el pedido al repartidor
+  UPDATE public.orders
+  SET
+    status = 'accepted',
+    driver_id = p_driver_id,
+    accepted_at = now()
+  WHERE id = p_order_id;
+
+  -- Cerrar ofertas asociadas en order_offers
+  UPDATE public.order_offers
+  SET status = CASE
+    WHEN driver_id = p_driver_id THEN 'accepted'
+    ELSE 'expired'
+  END
+  WHERE order_id = p_order_id
+    AND status = 'offered';
+
+  RETURN jsonb_build_object(
+    'success', true,
+    'message', 'Pedido asignado correctamente',
+    'order_id', p_order_id
+  );
+END;
+$$;
+
+GRANT EXECUTE ON FUNCTION public.accept_order(UUID, UUID) TO authenticated, anon, service_role;
+
+-- ============================================================================
+-- 6. REALTIME: Publicación en vivo de cambios para Central y Repartidores
+-- ============================================================================
+ALTER PUBLICATION supabase_realtime ADD TABLE public.orders, public.profiles, public.order_offers;

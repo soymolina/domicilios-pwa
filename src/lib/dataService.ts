@@ -1,0 +1,1283 @@
+import type {
+  AcceptOrderResult,
+  CreateDriverInput,
+  CreateOrderInput,
+  DispatchAlert,
+  DriverDailySummary,
+  Order,
+  OrderOffer,
+  Profile,
+} from '@/types/database';
+import { getSupabaseClient, hasSupabaseEnv } from '@/lib/supabase';
+import {
+  buildInitialDemoState,
+  DEMO_ADMIN_ID,
+  DEMO_DRIVER_1_ID,
+  type DemoDatabaseState,
+} from '@/lib/demoSeed';
+import { DEFAULT_CITY_CENTER, rankNearestAvailableDrivers } from '@/lib/geo';
+import { toColombiaDateKey } from '@/lib/format';
+
+const DEMO_DB_STORAGE_KEY = 'domicentral_demo_db_v1';
+const DEMO_TAB_SESSION_KEY = 'domicentral_demo_tab_session_v1';
+const DEMO_LAST_SESSION_KEY = 'domicentral_demo_last_session_v1';
+const BROADCAST_CHANNEL_NAME = 'domicilios_realtime_v1';
+const OFFER_WINDOW_MS = 25_000;
+
+const COLLISION_MESSAGE = 'Este pedido ya fue tomado por otro repartidor';
+
+let memoryDemoFallback: DemoDatabaseState | null = null;
+let supabaseAlertsCache: DispatchAlert[] = [];
+const localSubscribers = new Set<() => void>();
+let sharedBroadcastChannel: BroadcastChannel | null = null;
+let storageListenerBound = false;
+
+function normalizeCommissionRate(raw?: number | null): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) {
+    return 0.2;
+  }
+  const decimal = raw > 1 ? raw / 100 : raw;
+  const clamped = Math.min(1, Math.max(0, decimal));
+  return Math.round(clamped * 10000) / 10000;
+}
+
+function normalizeProfileRow(row: Partial<Profile> & { id: string }): Profile {
+  return {
+    id: row.id,
+    full_name: row.full_name?.trim() || 'Usuario sin nombre',
+    phone: row.phone ?? null,
+    role: row.role === 'admin' ? 'admin' : 'driver',
+    vehicle_plate: row.vehicle_plate ?? null,
+    is_online: Boolean(row.is_online),
+    last_lat:
+      row.last_lat !== null && row.last_lat !== undefined
+        ? Number(row.last_lat)
+        : null,
+    last_lng:
+      row.last_lng !== null && row.last_lng !== undefined
+        ? Number(row.last_lng)
+        : null,
+    last_location_at: row.last_location_at ?? null,
+    commission_rate: normalizeCommissionRate(
+      row.commission_rate !== undefined ? Number(row.commission_rate) : 0.2
+    ),
+    created_at: row.created_at || new Date().toISOString(),
+    email: row.email ?? null,
+  };
+}
+
+function normalizeOrderRow(row: Order): Order {
+  return {
+    ...row,
+    delivery_fee: Math.round(Number(row.delivery_fee) || 0),
+    cash_to_collect: Math.round(Number(row.cash_to_collect) || 0),
+    pickup_lat:
+      row.pickup_lat !== null && row.pickup_lat !== undefined
+        ? Number(row.pickup_lat)
+        : null,
+    pickup_lng:
+      row.pickup_lng !== null && row.pickup_lng !== undefined
+        ? Number(row.pickup_lng)
+        : null,
+    delivery_lat:
+      row.delivery_lat !== null && row.delivery_lat !== undefined
+        ? Number(row.delivery_lat)
+        : null,
+    delivery_lng:
+      row.delivery_lng !== null && row.delivery_lng !== undefined
+        ? Number(row.delivery_lng)
+        : null,
+  };
+}
+
+function getBroadcastChannel(): BroadcastChannel | null {
+  if (typeof window === 'undefined' || typeof BroadcastChannel === 'undefined') {
+    return null;
+  }
+  if (!sharedBroadcastChannel) {
+    sharedBroadcastChannel = new BroadcastChannel(BROADCAST_CHANNEL_NAME);
+    sharedBroadcastChannel.onmessage = () => {
+      localSubscribers.forEach((cb) => cb());
+    };
+  }
+  return sharedBroadcastChannel;
+}
+
+function ensureStorageListener(): void {
+  if (typeof window === 'undefined' || storageListenerBound) {
+    return;
+  }
+  storageListenerBound = true;
+  window.addEventListener('storage', (event) => {
+    if (event.key === DEMO_DB_STORAGE_KEY) {
+      localSubscribers.forEach((cb) => cb());
+    }
+  });
+}
+
+function notifyRealtimeSubscribers(): void {
+  localSubscribers.forEach((cb) => cb());
+  const channel = getBroadcastChannel();
+  if (channel) {
+    try {
+      channel.postMessage({ ts: Date.now() });
+    } catch {
+      // Ignore BroadcastChannel transient errors
+    }
+  }
+}
+
+function readDemoState(): DemoDatabaseState {
+  if (typeof window === 'undefined') {
+    if (!memoryDemoFallback) {
+      memoryDemoFallback = buildInitialDemoState();
+    }
+    return memoryDemoFallback;
+  }
+
+  try {
+    const raw = window.localStorage.getItem(DEMO_DB_STORAGE_KEY);
+    if (!raw) {
+      const initial = buildInitialDemoState();
+      window.localStorage.setItem(DEMO_DB_STORAGE_KEY, JSON.stringify(initial));
+      return initial;
+    }
+    const parsed = JSON.parse(raw) as DemoDatabaseState;
+    if (!parsed || !Array.isArray(parsed.profiles) || !Array.isArray(parsed.orders)) {
+      const initial = buildInitialDemoState();
+      window.localStorage.setItem(DEMO_DB_STORAGE_KEY, JSON.stringify(initial));
+      return initial;
+    }
+    return {
+      profiles: parsed.profiles.map((p) => normalizeProfileRow(p)),
+      orders: parsed.orders.map((o) => normalizeOrderRow(o)),
+      offers: Array.isArray(parsed.offers) ? parsed.offers : [],
+      alerts: Array.isArray(parsed.alerts) ? parsed.alerts : [],
+      nextOrderNumber: parsed.nextOrderNumber || 1045,
+    };
+  } catch {
+    const initial = buildInitialDemoState();
+    return initial;
+  }
+}
+
+function writeDemoState(next: DemoDatabaseState, broadcast = true): void {
+  memoryDemoFallback = next;
+  if (typeof window !== 'undefined') {
+    window.localStorage.setItem(DEMO_DB_STORAGE_KEY, JSON.stringify(next));
+  }
+  if (broadcast) {
+    notifyRealtimeSubscribers();
+  }
+}
+
+function setDemoSessionProfileId(profileId: string | null): void {
+  if (typeof window === 'undefined') return;
+  if (!profileId) {
+    window.sessionStorage.removeItem(DEMO_TAB_SESSION_KEY);
+    window.localStorage.removeItem(DEMO_LAST_SESSION_KEY);
+    return;
+  }
+  window.sessionStorage.setItem(DEMO_TAB_SESSION_KEY, profileId);
+  window.localStorage.setItem(DEMO_LAST_SESSION_KEY, profileId);
+}
+
+function getDemoSessionProfileId(): string | null {
+  if (typeof window === 'undefined') return null;
+  return (
+    window.sessionStorage.getItem(DEMO_TAB_SESSION_KEY) ||
+    window.localStorage.getItem(DEMO_LAST_SESSION_KEY)
+  );
+}
+
+function makeId(prefix: string): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
+}
+
+/**
+ * Asigna una oferta de 25 segundos al siguiente repartidor disponible más cercano en estado Demo,
+ * o convierte el pedido a modo 'first_come' creando una alerta para la central si no quedan candidatos.
+ */
+function advanceNearestOfferInDemoState(
+  state: DemoDatabaseState,
+  order: Order
+): boolean {
+  if (order.status !== 'pending' || order.dispatch_mode !== 'nearest') {
+    return false;
+  }
+
+  const nowMs = Date.now();
+  const orderOffers = state.offers.filter((o) => o.order_id === order.id);
+  const activeOffer = orderOffers.find(
+    (o) => o.status === 'offered' && new Date(o.expires_at).getTime() > nowMs
+  );
+
+  if (activeOffer) {
+    return false;
+  }
+
+  if (order.pickup_lat === null || order.pickup_lng === null) {
+    order.dispatch_mode = 'first_come';
+    state.alerts.unshift({
+      id: makeId('alert'),
+      order_id: order.id,
+      order_code: order.order_code,
+      message: `El pedido ${order.order_code} no tenía pin GPS de recogida y pasó automáticamente a modo Libre.`,
+      created_at: new Date().toISOString(),
+    });
+    return true;
+  }
+
+  const triedDriverIds = orderOffers.map((o) => o.driver_id);
+  const ranked = rankNearestAvailableDrivers(
+    order.pickup_lat,
+    order.pickup_lng,
+    state.profiles,
+    state.orders,
+    triedDriverIds
+  );
+
+  if (ranked.length === 0) {
+    order.dispatch_mode = 'first_come';
+    const hadPreviousTries = triedDriverIds.length > 0;
+    state.alerts.unshift({
+      id: makeId('alert'),
+      order_id: order.id,
+      order_code: order.order_code,
+      message: hadPreviousTries
+        ? `Ningún repartidor cercano aceptó el pedido ${order.order_code} tras rondas de 25s. Se liberó a modo Libre para todos.`
+        : `No había repartidores conectados y libres con GPS para ${order.order_code}. Se publicó automáticamente en modo Libre.`,
+      created_at: new Date().toISOString(),
+    });
+    return true;
+  }
+
+  const winner = ranked[0];
+  const newOffer: OrderOffer = {
+    id: makeId('offer'),
+    order_id: order.id,
+    driver_id: winner.driver.id,
+    status: 'offered',
+    expires_at: new Date(nowMs + OFFER_WINDOW_MS).toISOString(),
+    created_at: new Date(nowMs).toISOString(),
+  };
+  state.offers.push(newOffer);
+  return true;
+}
+
+export function isDemoMode(): boolean {
+  return !hasSupabaseEnv;
+}
+
+export async function getCurrentProfile(): Promise<Profile | null> {
+  if (isDemoMode()) {
+    const state = readDemoState();
+    const sessionId = getDemoSessionProfileId();
+    if (!sessionId) return null;
+    return state.profiles.find((p) => p.id === sessionId) ?? null;
+  }
+
+  const supabase = getSupabaseClient();
+  if (!supabase) return null;
+
+  const {
+    data: { user },
+  } = await supabase.auth.getUser();
+  if (!user) return null;
+
+  const { data } = await supabase
+    .from('profiles')
+    .select('*')
+    .eq('id', user.id)
+    .maybeSingle();
+
+  if (!data) return null;
+  return normalizeProfileRow({ ...(data as Profile), email: user.email });
+}
+
+export async function signInWithPassword(
+  email: string,
+  password: string
+): Promise<{ profile: Profile | null; error?: string }> {
+  if (isDemoMode()) {
+    const state = readDemoState();
+    const normalizedEmail = email.trim().toLowerCase();
+    const matched = state.profiles.find(
+      (p) => (p.email || '').toLowerCase() === normalizedEmail
+    );
+    if (!matched) {
+      return {
+        profile: null,
+        error:
+          'Correo no encontrado en Modo Demo. Usa central@domicentral.co, jhon.mendez@domicentral.co o los botones de Modo Demo Rápido.',
+      };
+    }
+    if (password.length < 4) {
+      return {
+        profile: null,
+        error: 'La contraseña debe tener al menos 4 caracteres.',
+      };
+    }
+    setDemoSessionProfileId(matched.id);
+    notifyRealtimeSubscribers();
+    return { profile: matched };
+  }
+
+  const supabase = getSupabaseClient();
+  if (!supabase) {
+    return { profile: null, error: 'Cliente Supabase no configurado.' };
+  }
+
+  const { data, error } = await supabase.auth.signInWithPassword({
+    email,
+    password,
+  });
+
+  if (error || !data.user) {
+    return {
+      profile: null,
+      error: error?.message || 'Correo o contraseña incorrectos.',
+    };
+  }
+
+  const { data: profileData, error: profileErr } = await supabase
+    .from('profiles')
+    .select('*')
+    .eq('id', data.user.id)
+    .maybeSingle();
+
+  if (profileErr || !profileData) {
+    return {
+      profile: null,
+      error:
+        'Tu usuario no tiene perfil registrado en la tabla profiles. Ejecuta supabase/schema.sql y supabase/seed.sql.',
+    };
+  }
+
+  return {
+    profile: normalizeProfileRow({
+      ...(profileData as Profile),
+      email: data.user.email,
+    }),
+  };
+}
+
+export async function loginDemoAsAdmin(): Promise<Profile> {
+  const state = readDemoState();
+  let admin =
+    state.profiles.find((p) => p.id === DEMO_ADMIN_ID) ||
+    state.profiles.find((p) => p.role === 'admin');
+
+  if (!admin) {
+    admin = {
+      id: DEMO_ADMIN_ID,
+      full_name: 'Laura Gómez (Central Bogotá)',
+      phone: '3104567890',
+      role: 'admin',
+      vehicle_plate: null,
+      is_online: true,
+      last_lat: DEFAULT_CITY_CENTER.lat,
+      last_lng: DEFAULT_CITY_CENTER.lng,
+      last_location_at: new Date().toISOString(),
+      commission_rate: 0,
+      created_at: new Date().toISOString(),
+      email: 'central@domicentral.co',
+    };
+    state.profiles.unshift(admin);
+    writeDemoState(state, false);
+  }
+
+  setDemoSessionProfileId(admin.id);
+  notifyRealtimeSubscribers();
+  return admin;
+}
+
+export async function loginDemoAsDriver(driverId?: string): Promise<Profile> {
+  const state = readDemoState();
+  const drivers = state.profiles.filter((p) => p.role === 'driver');
+  const chosen =
+    (driverId ? drivers.find((d) => d.id === driverId) : undefined) ||
+    drivers.find((d) => d.id === DEMO_DRIVER_1_ID) ||
+    drivers[0];
+
+  if (!chosen) {
+    throw new Error('No hay repartidores registrados en los datos demo.');
+  }
+
+  setDemoSessionProfileId(chosen.id);
+  notifyRealtimeSubscribers();
+  return chosen;
+}
+
+export async function signOutUser(): Promise<void> {
+  if (isDemoMode()) {
+    setDemoSessionProfileId(null);
+    notifyRealtimeSubscribers();
+    return;
+  }
+
+  const supabase = getSupabaseClient();
+  if (supabase) {
+    await supabase.auth.signOut();
+  }
+}
+
+export async function resetDemoData(): Promise<void> {
+  const fresh = buildInitialDemoState();
+  writeDemoState(fresh, true);
+}
+
+export async function getOrders(): Promise<Order[]> {
+  if (isDemoMode()) {
+    const state = readDemoState();
+    return [...state.orders].sort(
+      (a, b) =>
+        new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
+    );
+  }
+
+  const supabase = getSupabaseClient();
+  if (!supabase) return [];
+
+  const { data, error } = await supabase
+    .from('orders')
+    .select('*')
+    .order('created_at', { ascending: false });
+
+  if (error || !data) return [];
+  return (data as Order[]).map((o) => normalizeOrderRow(o));
+}
+
+export async function createOrder(input: CreateOrderInput): Promise<Order> {
+  const cleanFee = Math.max(0, Math.round(Number(input.delivery_fee) || 0));
+  const cleanCash = Math.max(0, Math.round(Number(input.cash_to_collect) || 0));
+  const requestedMode = input.dispatch_mode ?? 'first_come';
+
+  if (isDemoMode()) {
+    const state = readDemoState();
+    const nowIso = new Date().toISOString();
+    const codeNumber = state.nextOrderNumber || 1043;
+    state.nextOrderNumber = codeNumber + 1;
+
+    const newOrder: Order = {
+      id: makeId('order'),
+      order_code: `#${codeNumber}`,
+      client_name: input.client_name?.trim() || null,
+      client_phone: input.client_phone?.trim() || null,
+      pickup_address: input.pickup_address.trim(),
+      pickup_lat:
+        typeof input.pickup_lat === 'number' && Number.isFinite(input.pickup_lat)
+          ? input.pickup_lat
+          : null,
+      pickup_lng:
+        typeof input.pickup_lng === 'number' && Number.isFinite(input.pickup_lng)
+          ? input.pickup_lng
+          : null,
+      delivery_address: input.delivery_address.trim(),
+      delivery_lat:
+        typeof input.delivery_lat === 'number' &&
+        Number.isFinite(input.delivery_lat)
+          ? input.delivery_lat
+          : null,
+      delivery_lng:
+        typeof input.delivery_lng === 'number' &&
+        Number.isFinite(input.delivery_lng)
+          ? input.delivery_lng
+          : null,
+      notes: input.notes?.trim() || null,
+      delivery_fee: cleanFee,
+      cash_to_collect: cleanCash,
+      payment_method: input.payment_method,
+      dispatch_mode: requestedMode,
+      status: 'pending',
+      driver_id: null,
+      created_at: nowIso,
+      accepted_at: null,
+      picked_up_at: null,
+      delivered_at: null,
+    };
+
+    state.orders.unshift(newOrder);
+
+    if (newOrder.dispatch_mode === 'nearest') {
+      advanceNearestOfferInDemoState(state, newOrder);
+    }
+
+    writeDemoState(state, true);
+    return newOrder;
+  }
+
+  const supabase = getSupabaseClient();
+  if (!supabase) {
+    throw new Error('Cliente Supabase no disponible.');
+  }
+
+  const { data, error } = await supabase
+    .from('orders')
+    .insert({
+      client_name: input.client_name?.trim() || null,
+      client_phone: input.client_phone?.trim() || null,
+      pickup_address: input.pickup_address.trim(),
+      pickup_lat: input.pickup_lat ?? null,
+      pickup_lng: input.pickup_lng ?? null,
+      delivery_address: input.delivery_address.trim(),
+      delivery_lat: input.delivery_lat ?? null,
+      delivery_lng: input.delivery_lng ?? null,
+      notes: input.notes?.trim() || null,
+      delivery_fee: cleanFee,
+      cash_to_collect: cleanCash,
+      payment_method: input.payment_method,
+      dispatch_mode: requestedMode,
+      status: 'pending',
+    })
+    .select('*')
+    .single();
+
+  if (error || !data) {
+    throw new Error(error?.message || 'No se pudo crear el pedido.');
+  }
+
+  const created = normalizeOrderRow(data as Order);
+
+  if (created.dispatch_mode === 'nearest' && typeof fetch !== 'undefined') {
+    try {
+      const res = await fetch('/api/dispatch/nearest', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'dispatch_order', orderId: created.id }),
+      });
+      const json = (await res.json()) as { alerts?: DispatchAlert[] };
+      if (Array.isArray(json.alerts) && json.alerts.length > 0) {
+        supabaseAlertsCache = [...json.alerts, ...supabaseAlertsCache];
+      }
+    } catch {
+      // Non-fatal: periodic tickNearestOffers handles retry
+    }
+  }
+
+  notifyRealtimeSubscribers();
+  return created;
+}
+
+export async function acceptOrder(
+  orderId: string,
+  driverId: string
+): Promise<AcceptOrderResult> {
+  if (isDemoMode()) {
+    const state = readDemoState();
+    const order = state.orders.find((o) => o.id === orderId);
+
+    if (!order || order.status !== 'pending') {
+      return {
+        success: false,
+        message: COLLISION_MESSAGE,
+      };
+    }
+
+    const nowMs = Date.now();
+    if (order.dispatch_mode === 'nearest') {
+      const otherActiveOffer = state.offers.find(
+        (o) =>
+          o.order_id === orderId &&
+          o.driver_id !== driverId &&
+          o.status === 'offered' &&
+          new Date(o.expires_at).getTime() > nowMs
+      );
+      if (otherActiveOffer) {
+        return {
+          success: false,
+          message: COLLISION_MESSAGE,
+        };
+      }
+    }
+
+    const nowIso = new Date(nowMs).toISOString();
+    order.status = 'accepted';
+    order.driver_id = driverId;
+    order.accepted_at = nowIso;
+
+    state.offers.forEach((offer) => {
+      if (offer.order_id === orderId && offer.status === 'offered') {
+        offer.status = offer.driver_id === driverId ? 'accepted' : 'expired';
+      }
+    });
+
+    writeDemoState(state, true);
+    return {
+      success: true,
+      message: 'Pedido asignado correctamente',
+      order: { ...order },
+    };
+  }
+
+  const supabase = getSupabaseClient();
+  if (!supabase) {
+    return { success: false, message: 'Cliente Supabase no disponible.' };
+  }
+
+  const { data, error } = await supabase.rpc('accept_order', {
+    p_order_id: orderId,
+    p_driver_id: driverId,
+  });
+
+  if (error) {
+    return {
+      success: false,
+      message: error.message || COLLISION_MESSAGE,
+    };
+  }
+
+  const rpcResult = data as { success?: boolean; message?: string } | null;
+  if (!rpcResult || !rpcResult.success) {
+    return {
+      success: false,
+      message: rpcResult?.message || COLLISION_MESSAGE,
+    };
+  }
+
+  const { data: updatedOrder } = await supabase
+    .from('orders')
+    .select('*')
+    .eq('id', orderId)
+    .maybeSingle();
+
+  notifyRealtimeSubscribers();
+  return {
+    success: true,
+    message: rpcResult.message || 'Pedido asignado correctamente',
+    order: updatedOrder ? normalizeOrderRow(updatedOrder as Order) : undefined,
+  };
+}
+
+export async function updateOrderStatus(
+  orderId: string,
+  status: 'picked_up' | 'delivered' | 'cancelled'
+): Promise<Order> {
+  const nowIso = new Date().toISOString();
+
+  if (isDemoMode()) {
+    const state = readDemoState();
+    const order = state.orders.find((o) => o.id === orderId);
+    if (!order) {
+      throw new Error('Pedido no encontrado.');
+    }
+
+    order.status = status;
+    if (status === 'picked_up') {
+      order.picked_up_at = nowIso;
+    } else if (status === 'delivered') {
+      order.delivered_at = nowIso;
+    } else if (status === 'cancelled') {
+      state.offers.forEach((o) => {
+        if (o.order_id === orderId && o.status === 'offered') {
+          o.status = 'expired';
+        }
+      });
+    }
+
+    writeDemoState(state, true);
+    return { ...order };
+  }
+
+  const supabase = getSupabaseClient();
+  if (!supabase) throw new Error('Cliente Supabase no disponible.');
+
+  const patch: Record<string, unknown> = { status };
+  if (status === 'picked_up') patch.picked_up_at = nowIso;
+  if (status === 'delivered') patch.delivered_at = nowIso;
+
+  const { data, error } = await supabase
+    .from('orders')
+    .update(patch)
+    .eq('id', orderId)
+    .select('*')
+    .single();
+
+  if (error || !data) {
+    throw new Error(error?.message || 'No se pudo actualizar el pedido.');
+  }
+
+  if (status === 'cancelled') {
+    await supabase
+      .from('order_offers')
+      .update({ status: 'expired' })
+      .eq('order_id', orderId)
+      .eq('status', 'offered');
+  }
+
+  notifyRealtimeSubscribers();
+  return normalizeOrderRow(data as Order);
+}
+
+export async function cancelOrder(orderId: string): Promise<Order> {
+  return updateOrderStatus(orderId, 'cancelled');
+}
+
+export async function reassignOrder(
+  orderId: string,
+  driverId: string
+): Promise<Order> {
+  const nowIso = new Date().toISOString();
+
+  if (isDemoMode()) {
+    const state = readDemoState();
+    const order = state.orders.find((o) => o.id === orderId);
+    if (!order) throw new Error('Pedido no encontrado.');
+
+    order.driver_id = driverId;
+    if (order.status === 'pending' || order.status === 'cancelled') {
+      order.status = 'accepted';
+    }
+    if (!order.accepted_at) {
+      order.accepted_at = nowIso;
+    }
+
+    state.offers.forEach((o) => {
+      if (o.order_id === orderId && o.status === 'offered') {
+        o.status = o.driver_id === driverId ? 'accepted' : 'expired';
+      }
+    });
+
+    writeDemoState(state, true);
+    return { ...order };
+  }
+
+  const supabase = getSupabaseClient();
+  if (!supabase) throw new Error('Cliente Supabase no disponible.');
+
+  const { data, error } = await supabase
+    .from('orders')
+    .update({
+      driver_id: driverId,
+      status: 'accepted',
+      accepted_at: nowIso,
+    })
+    .eq('id', orderId)
+    .select('*')
+    .single();
+
+  if (error || !data) {
+    throw new Error(error?.message || 'No se pudo reasignar el pedido.');
+  }
+
+  await supabase
+    .from('order_offers')
+    .update({ status: 'expired' })
+    .eq('order_id', orderId)
+    .eq('status', 'offered');
+
+  notifyRealtimeSubscribers();
+  return normalizeOrderRow(data as Order);
+}
+
+export async function releaseOrder(orderId: string): Promise<Order> {
+  if (isDemoMode()) {
+    const state = readDemoState();
+    const order = state.orders.find((o) => o.id === orderId);
+    if (!order) throw new Error('Pedido no encontrado.');
+
+    order.status = 'pending';
+    order.dispatch_mode = 'first_come';
+    order.driver_id = null;
+    order.accepted_at = null;
+    order.picked_up_at = null;
+
+    state.offers.forEach((o) => {
+      if (o.order_id === orderId && o.status === 'offered') {
+        o.status = 'expired';
+      }
+    });
+
+    writeDemoState(state, true);
+    return { ...order };
+  }
+
+  const supabase = getSupabaseClient();
+  if (!supabase) throw new Error('Cliente Supabase no disponible.');
+
+  const { data, error } = await supabase
+    .from('orders')
+    .update({
+      status: 'pending',
+      dispatch_mode: 'first_come',
+      driver_id: null,
+      accepted_at: null,
+      picked_up_at: null,
+    })
+    .eq('id', orderId)
+    .select('*')
+    .single();
+
+  if (error || !data) {
+    throw new Error(error?.message || 'No se pudo liberar el pedido.');
+  }
+
+  await supabase
+    .from('order_offers')
+    .update({ status: 'expired' })
+    .eq('order_id', orderId)
+    .eq('status', 'offered');
+
+  notifyRealtimeSubscribers();
+  return normalizeOrderRow(data as Order);
+}
+
+export async function getDrivers(): Promise<Profile[]> {
+  if (isDemoMode()) {
+    const state = readDemoState();
+    return state.profiles.filter((p) => p.role === 'driver');
+  }
+
+  const supabase = getSupabaseClient();
+  if (!supabase) return [];
+
+  const { data, error } = await supabase
+    .from('profiles')
+    .select('*')
+    .eq('role', 'driver')
+    .order('created_at', { ascending: true });
+
+  if (error || !data) return [];
+  return (data as Profile[]).map((p) => normalizeProfileRow(p));
+}
+
+export async function createDriver(input: CreateDriverInput): Promise<Profile> {
+  const normalizedRate = normalizeCommissionRate(input.commission_rate);
+  const cleanPlate = input.vehicle_plate?.trim().toUpperCase() || null;
+  const cleanPhone = input.phone?.trim() || null;
+
+  if (isDemoMode()) {
+    const state = readDemoState();
+    const jitterLat = (Math.random() - 0.5) * 0.016;
+    const jitterLng = (Math.random() - 0.5) * 0.016;
+    const newDriver: Profile = {
+      id: makeId('driver'),
+      full_name: input.full_name.trim(),
+      phone: cleanPhone,
+      role: 'driver',
+      vehicle_plate: cleanPlate,
+      is_online: false,
+      last_lat: Math.round((DEFAULT_CITY_CENTER.lat + jitterLat) * 10000) / 10000,
+      last_lng: Math.round((DEFAULT_CITY_CENTER.lng + jitterLng) * 10000) / 10000,
+      last_location_at: new Date().toISOString(),
+      commission_rate: normalizedRate,
+      created_at: new Date().toISOString(),
+      email: input.email?.trim() || null,
+    };
+
+    state.profiles.push(newDriver);
+    writeDemoState(state, true);
+    return newDriver;
+  }
+
+  const supabase = getSupabaseClient();
+  if (!supabase) throw new Error('Cliente Supabase no disponible.');
+
+  const { data, error } = await supabase
+    .from('profiles')
+    .insert({
+      id: makeId('driver'),
+      full_name: input.full_name.trim(),
+      phone: cleanPhone,
+      role: 'driver',
+      vehicle_plate: cleanPlate,
+      is_online: false,
+      commission_rate: normalizedRate,
+    })
+    .select('*')
+    .single();
+
+  if (error || !data) {
+    throw new Error(
+      error?.message ||
+        'Para registrar repartidores en Supabase producción, crea primero su cuenta en Supabase Auth.'
+    );
+  }
+
+  notifyRealtimeSubscribers();
+  return normalizeProfileRow(data as Profile);
+}
+
+export async function updateDriverCommission(
+  driverId: string,
+  commissionRate: number
+): Promise<Profile> {
+  const normalizedRate = normalizeCommissionRate(commissionRate);
+
+  if (isDemoMode()) {
+    const state = readDemoState();
+    const driver = state.profiles.find((p) => p.id === driverId);
+    if (!driver) throw new Error('Repartidor no encontrado.');
+    driver.commission_rate = normalizedRate;
+    writeDemoState(state, true);
+    return { ...driver };
+  }
+
+  const supabase = getSupabaseClient();
+  if (!supabase) throw new Error('Cliente Supabase no disponible.');
+
+  const { data, error } = await supabase
+    .from('profiles')
+    .update({ commission_rate: normalizedRate })
+    .eq('id', driverId)
+    .select('*')
+    .single();
+
+  if (error || !data) {
+    throw new Error(error?.message || 'No se pudo actualizar la comisión.');
+  }
+
+  notifyRealtimeSubscribers();
+  return normalizeProfileRow(data as Profile);
+}
+
+export async function setDriverOnline(
+  driverId: string,
+  isOnline: boolean,
+  coords?: { lat: number; lng: number }
+): Promise<Profile> {
+  const nowIso = new Date().toISOString();
+
+  if (isDemoMode()) {
+    const state = readDemoState();
+    const driver = state.profiles.find((p) => p.id === driverId);
+    if (!driver) throw new Error('Repartidor no encontrado.');
+
+    driver.is_online = isOnline;
+    if (coords && Number.isFinite(coords.lat) && Number.isFinite(coords.lng)) {
+      driver.last_lat = coords.lat;
+      driver.last_lng = coords.lng;
+      driver.last_location_at = nowIso;
+    } else if (isOnline && (driver.last_lat === null || driver.last_lng === null)) {
+      driver.last_lat = DEFAULT_CITY_CENTER.lat;
+      driver.last_lng = DEFAULT_CITY_CENTER.lng;
+      driver.last_location_at = nowIso;
+    }
+
+    writeDemoState(state, true);
+    return { ...driver };
+  }
+
+  const supabase = getSupabaseClient();
+  if (!supabase) throw new Error('Cliente Supabase no disponible.');
+
+  const patch: Record<string, unknown> = { is_online: isOnline };
+  if (coords && Number.isFinite(coords.lat) && Number.isFinite(coords.lng)) {
+    patch.last_lat = coords.lat;
+    patch.last_lng = coords.lng;
+    patch.last_location_at = nowIso;
+  }
+
+  const { data, error } = await supabase
+    .from('profiles')
+    .update(patch)
+    .eq('id', driverId)
+    .select('*')
+    .single();
+
+  if (error || !data) {
+    throw new Error(error?.message || 'No se pudo cambiar estado de conexión.');
+  }
+
+  notifyRealtimeSubscribers();
+  return normalizeProfileRow(data as Profile);
+}
+
+export async function updateDriverLocation(
+  driverId: string,
+  lat: number,
+  lng: number
+): Promise<Profile> {
+  const nowIso = new Date().toISOString();
+
+  if (isDemoMode()) {
+    const state = readDemoState();
+    const driver = state.profiles.find((p) => p.id === driverId);
+    if (!driver) throw new Error('Repartidor no encontrado.');
+
+    driver.last_lat = lat;
+    driver.last_lng = lng;
+    driver.last_location_at = nowIso;
+    writeDemoState(state, true);
+    return { ...driver };
+  }
+
+  const supabase = getSupabaseClient();
+  if (!supabase) throw new Error('Cliente Supabase no disponible.');
+
+  const { data, error } = await supabase
+    .from('profiles')
+    .update({
+      last_lat: lat,
+      last_lng: lng,
+      last_location_at: nowIso,
+    })
+    .eq('id', driverId)
+    .select('*')
+    .single();
+
+  if (error || !data) {
+    throw new Error(error?.message || 'No se pudo actualizar ubicación GPS.');
+  }
+
+  notifyRealtimeSubscribers();
+  return normalizeProfileRow(data as Profile);
+}
+
+export async function getOffers(): Promise<OrderOffer[]> {
+  if (isDemoMode()) {
+    const state = readDemoState();
+    return [...state.offers];
+  }
+
+  const supabase = getSupabaseClient();
+  if (!supabase) return [];
+
+  const { data } = await supabase
+    .from('order_offers')
+    .select('*')
+    .order('created_at', { ascending: false });
+
+  return (data as OrderOffer[]) || [];
+}
+
+export async function getActiveOfferForDriver(
+  driverId: string
+): Promise<{ offer: OrderOffer; order: Order } | null> {
+  const nowMs = Date.now();
+
+  if (isDemoMode()) {
+    const state = readDemoState();
+    const offer = state.offers.find(
+      (o) =>
+        o.driver_id === driverId &&
+        o.status === 'offered' &&
+        new Date(o.expires_at).getTime() > nowMs
+    );
+    if (!offer) return null;
+
+    const order = state.orders.find(
+      (ord) => ord.id === offer.order_id && ord.status === 'pending'
+    );
+    if (!order) return null;
+
+    return { offer: { ...offer }, order: { ...order } };
+  }
+
+  const supabase = getSupabaseClient();
+  if (!supabase) return null;
+
+  const { data: offers } = await supabase
+    .from('order_offers')
+    .select('*')
+    .eq('driver_id', driverId)
+    .eq('status', 'offered')
+    .gt('expires_at', new Date(nowMs).toISOString())
+    .order('created_at', { ascending: false })
+    .limit(1);
+
+  const activeOffer = (offers as OrderOffer[] | null)?.[0];
+  if (!activeOffer) return null;
+
+  const { data: orderData } = await supabase
+    .from('orders')
+    .select('*')
+    .eq('id', activeOffer.order_id)
+    .eq('status', 'pending')
+    .maybeSingle();
+
+  if (!orderData) return null;
+  return {
+    offer: activeOffer,
+    order: normalizeOrderRow(orderData as Order),
+  };
+}
+
+export async function rejectOrderOffer(
+  offerId: string,
+  driverId: string
+): Promise<void> {
+  if (isDemoMode()) {
+    const state = readDemoState();
+    const offer = state.offers.find(
+      (o) => o.id === offerId && o.driver_id === driverId
+    );
+    if (!offer) return;
+
+    offer.status = 'rejected';
+    const order = state.orders.find((ord) => ord.id === offer.order_id);
+    if (order && order.status === 'pending' && order.dispatch_mode === 'nearest') {
+      advanceNearestOfferInDemoState(state, order);
+    }
+    writeDemoState(state, true);
+    return;
+  }
+
+  if (typeof fetch !== 'undefined') {
+    const res = await fetch('/api/dispatch/nearest', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'reject', offerId, driverId }),
+    });
+    const json = (await res.json()) as { alerts?: DispatchAlert[] };
+    if (Array.isArray(json.alerts) && json.alerts.length > 0) {
+      supabaseAlertsCache = [...json.alerts, ...supabaseAlertsCache];
+    }
+  }
+  notifyRealtimeSubscribers();
+}
+
+export async function tickNearestOffers(): Promise<void> {
+  if (isDemoMode()) {
+    const state = readDemoState();
+    const nowMs = Date.now();
+    let changed = false;
+
+    for (const offer of state.offers) {
+      if (
+        offer.status === 'offered' &&
+        new Date(offer.expires_at).getTime() <= nowMs
+      ) {
+        offer.status = 'expired';
+        changed = true;
+      }
+    }
+
+    for (const order of state.orders) {
+      if (order.status === 'pending' && order.dispatch_mode === 'nearest') {
+        const rotated = advanceNearestOfferInDemoState(state, order);
+        if (rotated) {
+          changed = true;
+        }
+      }
+    }
+
+    if (changed) {
+      writeDemoState(state, true);
+    }
+    return;
+  }
+
+  if (typeof fetch !== 'undefined') {
+    try {
+      const res = await fetch('/api/dispatch/nearest', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'tick' }),
+      });
+      const json = (await res.json()) as { alerts?: DispatchAlert[] };
+      if (Array.isArray(json.alerts) && json.alerts.length > 0) {
+        supabaseAlertsCache = [...json.alerts, ...supabaseAlertsCache];
+        notifyRealtimeSubscribers();
+      }
+    } catch {
+      // Ignore transient network tick error
+    }
+  }
+}
+
+export async function getDispatchAlerts(): Promise<DispatchAlert[]> {
+  if (isDemoMode()) {
+    const state = readDemoState();
+    return [...state.alerts];
+  }
+  return [...supabaseAlertsCache];
+}
+
+export async function dismissDispatchAlert(alertId: string): Promise<void> {
+  if (isDemoMode()) {
+    const state = readDemoState();
+    state.alerts = state.alerts.filter((a) => a.id !== alertId);
+    writeDemoState(state, true);
+    return;
+  }
+  supabaseAlertsCache = supabaseAlertsCache.filter((a) => a.id !== alertId);
+  notifyRealtimeSubscribers();
+}
+
+export function computeDailyFinances(
+  dateKey: string,
+  drivers: Profile[],
+  orders: Order[]
+): DriverDailySummary[] {
+  const deliveredOnDate = orders.filter(
+    (order) =>
+      order.status === 'delivered' &&
+      Boolean(order.driver_id) &&
+      toColombiaDateKey(order.delivered_at || order.created_at) === dateKey
+  );
+
+  return drivers
+    .filter((d) => d.role === 'driver')
+    .map((driver) => {
+      const driverOrders = deliveredOnDate.filter(
+        (o) => o.driver_id === driver.id
+      );
+      const totalDeliveryFees = driverOrders.reduce(
+        (acc, o) => acc + (Math.round(o.delivery_fee) || 0),
+        0
+      );
+      const rate = normalizeCommissionRate(driver.commission_rate);
+      const centralCommission = Math.round(totalDeliveryFees * rate);
+      const driverNetEarnings = totalDeliveryFees - centralCommission;
+      const totalCashCollected = driverOrders.reduce(
+        (acc, o) => acc + (Math.round(o.cash_to_collect) || 0),
+        0
+      );
+
+      return {
+        driver,
+        delivered_count: driverOrders.length,
+        total_delivery_fees: totalDeliveryFees,
+        central_commission: centralCommission,
+        driver_net_earnings: driverNetEarnings,
+        total_cash_collected: totalCashCollected,
+      };
+    });
+}
+
+export function subscribeRealtime(callback: () => void): () => void {
+  localSubscribers.add(callback);
+  getBroadcastChannel();
+  ensureStorageListener();
+
+  if (isDemoMode()) {
+    return () => {
+      localSubscribers.delete(callback);
+    };
+  }
+
+  const supabase = getSupabaseClient();
+  if (!supabase) {
+    return () => {
+      localSubscribers.delete(callback);
+    };
+  }
+
+  const channel = supabase
+    .channel(`domicentral-live-${Math.random().toString(36).slice(2, 8)}`)
+    .on(
+      'postgres_changes',
+      { event: '*', schema: 'public', table: 'orders' },
+      () => callback()
+    )
+    .on(
+      'postgres_changes',
+      { event: '*', schema: 'public', table: 'profiles' },
+      () => callback()
+    )
+    .on(
+      'postgres_changes',
+      { event: '*', schema: 'public', table: 'order_offers' },
+      () => callback()
+    )
+    .subscribe();
+
+  return () => {
+    localSubscribers.delete(callback);
+    void supabase.removeChannel(channel);
+  };
+}

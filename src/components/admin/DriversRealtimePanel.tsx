@@ -1,0 +1,493 @@
+'use client';
+
+import React, { useState } from 'react';
+import {
+  AlertCircle,
+  Bike,
+  Check,
+  CheckCircle2,
+  MapPin,
+  MessageCircle,
+  Percent,
+  Phone,
+  UserPlus,
+  X,
+} from 'lucide-react';
+import type { Order, Profile } from '@/types/database';
+import { createDriver, updateDriverCommission } from '@/lib/dataService';
+import { buildWhatsAppUrl, formatColombiaTime } from '@/lib/format';
+
+interface DriversRealtimePanelProps {
+  drivers: Profile[];
+  orders: Order[];
+  onChanged?: () => void;
+}
+
+type DriverAvailability = 'available' | 'busy' | 'offline';
+
+export function DriversRealtimePanel({
+  drivers,
+  orders,
+  onChanged,
+}: DriversRealtimePanelProps) {
+  const [showRegisterForm, setShowRegisterForm] = useState(false);
+  const [fullName, setFullName] = useState('');
+  const [phone, setPhone] = useState('');
+  const [vehiclePlate, setVehiclePlate] = useState('');
+  const [commissionPctRaw, setCommissionPctRaw] = useState('20');
+  const [creating, setCreating] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [feedbackMsg, setFeedbackMsg] = useState<string | null>(null);
+
+  const [editingCommissionId, setEditingCommissionId] = useState<string | null>(
+    null
+  );
+  const [editingPctValue, setEditingPctValue] = useState<string>('20');
+  const [savingCommissionId, setSavingCommissionId] = useState<string | null>(
+    null
+  );
+
+  // Mapa driver_id -> pedido activo (accepted / picked_up)
+  const activeOrdersByDriver = new Map<string, Order>();
+  orders.forEach((ord) => {
+    if (
+      (ord.status === 'accepted' || ord.status === 'picked_up') &&
+      ord.driver_id
+    ) {
+      activeOrdersByDriver.set(ord.driver_id, ord);
+    }
+  });
+
+  const classifyDriver = (driver: Profile): DriverAvailability => {
+    if (activeOrdersByDriver.has(driver.id)) return 'busy';
+    if (driver.is_online) return 'available';
+    return 'offline';
+  };
+
+  const sortedDrivers = [...drivers].sort((a, b) => {
+    const rank: Record<DriverAvailability, number> = {
+      available: 0,
+      busy: 1,
+      offline: 2,
+    };
+    return rank[classifyDriver(a)] - rank[classifyDriver(b)];
+  });
+
+  const availableCount = drivers.filter(
+    (d) => classifyDriver(d) === 'available'
+  ).length;
+  const busyCount = drivers.filter((d) => classifyDriver(d) === 'busy').length;
+  const offlineCount = drivers.filter(
+    (d) => classifyDriver(d) === 'offline'
+  ).length;
+
+  const showToast = (msg: string) => {
+    setFeedbackMsg(msg);
+    window.setTimeout(() => {
+      setFeedbackMsg((curr) => (curr === msg ? null : curr));
+    }, 3500);
+  };
+
+  const handleRegisterDriver = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMsg(null);
+
+    if (!fullName.trim()) {
+      setErrorMsg('Ingresa el nombre completo del repartidor.');
+      return;
+    }
+
+    const pct = Number(commissionPctRaw);
+    if (!Number.isFinite(pct) || pct < 0 || pct > 100) {
+      setErrorMsg('El porcentaje de comisión debe estar entre 0% y 100%.');
+      return;
+    }
+
+    setCreating(true);
+    try {
+      const created = await createDriver({
+        full_name: fullName.trim(),
+        phone: phone.trim() || null,
+        vehicle_plate: vehiclePlate.trim().toUpperCase() || null,
+        commission_rate: pct / 100,
+      });
+      setFullName('');
+      setPhone('');
+      setVehiclePlate('');
+      setCommissionPctRaw('20');
+      setShowRegisterForm(false);
+      showToast(`Repartidor ${created.full_name} registrado con éxito.`);
+      onChanged?.();
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : 'No fue posible registrar el repartidor.'
+      );
+    } finally {
+      setCreating(false);
+    }
+  };
+
+  const handleStartEditCommission = (driver: Profile) => {
+    setEditingCommissionId(driver.id);
+    setEditingPctValue(String(Math.round(driver.commission_rate * 100)));
+  };
+
+  const handleSaveCommission = async (driver: Profile) => {
+    const pct = Number(editingPctValue);
+    if (!Number.isFinite(pct) || pct < 0 || pct > 100) {
+      setErrorMsg('Ingresa una comisión válida entre 0% y 100%.');
+      return;
+    }
+    setErrorMsg(null);
+    setSavingCommissionId(driver.id);
+    try {
+      await updateDriverCommission(driver.id, pct / 100);
+      setEditingCommissionId(null);
+      showToast(
+        `Comisión de ${driver.full_name} actualizada a ${Math.round(pct)}%.`
+      );
+      onChanged?.();
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : 'No fue posible actualizar la comisión.'
+      );
+    } finally {
+      setSavingCommissionId(null);
+    }
+  };
+
+  return (
+    <section className="bg-white border-2 border-slate-300 rounded-2xl p-4 sm:p-5 shadow-xs space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b-2 border-slate-100 pb-3">
+        <div className="flex items-center gap-2.5">
+          <div className="w-9 h-9 rounded-xl bg-[#0F172A] text-white flex items-center justify-center shrink-0">
+            <Bike className="w-5 h-5 text-emerald-400" />
+          </div>
+          <div>
+            <h2 className="text-base sm:text-lg font-extrabold text-[#0F172A]">
+              Repartidores en Tiempo Real
+            </h2>
+            <p className="text-xs font-semibold text-slate-600">
+              Disponibilidad, GPS y % de comisión
+            </p>
+          </div>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => {
+            setShowRegisterForm((prev) => !prev);
+            setErrorMsg(null);
+          }}
+          className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#059669] hover:bg-[#047857] text-white text-xs font-extrabold cursor-pointer transition-colors"
+        >
+          {showRegisterForm ? (
+            <>
+              <X className="w-3.5 h-3.5" />
+              Cerrar registro
+            </>
+          ) : (
+            <>
+              <UserPlus className="w-3.5 h-3.5" />
+              Nuevo Repartidor
+            </>
+          )}
+        </button>
+      </div>
+
+      {/* Resumen de estados */}
+      <div className="grid grid-cols-3 gap-2 text-center">
+        <div className="rounded-xl bg-emerald-50 border-2 border-emerald-300 p-2">
+          <div className="text-lg font-black text-[#059669]">
+            {availableCount}
+          </div>
+          <div className="text-[11px] font-extrabold text-[#065F46]">
+            Disponibles
+          </div>
+        </div>
+        <div className="rounded-xl bg-amber-50 border-2 border-amber-300 p-2">
+          <div className="text-lg font-black text-[#B45309]">{busyCount}</div>
+          <div className="text-[11px] font-extrabold text-[#78350F]">
+            En servicio
+          </div>
+        </div>
+        <div className="rounded-xl bg-slate-100 border-2 border-slate-300 p-2">
+          <div className="text-lg font-black text-slate-700">
+            {offlineCount}
+          </div>
+          <div className="text-[11px] font-extrabold text-slate-600">
+            Desconectados
+          </div>
+        </div>
+      </div>
+
+      {errorMsg && (
+        <div
+          role="alert"
+          className="rounded-xl bg-red-50 border-2 border-[#DC2626] p-3 text-xs font-bold text-[#991B1B] flex items-start gap-2"
+        >
+          <AlertCircle className="w-4 h-4 text-[#DC2626] shrink-0 mt-0.5" />
+          <span>{errorMsg}</span>
+        </div>
+      )}
+
+      {feedbackMsg && (
+        <div
+          role="status"
+          className="rounded-xl bg-emerald-50 border-2 border-[#059669] p-3 text-xs font-extrabold text-[#065F46] flex items-center gap-2"
+        >
+          <CheckCircle2 className="w-4 h-4 text-[#059669] shrink-0" />
+          <span>{feedbackMsg}</span>
+        </div>
+      )}
+
+      {/* Formulario integrado para Registrar Nuevo Repartidor */}
+      {showRegisterForm && (
+        <form
+          onSubmit={handleRegisterDriver}
+          className="rounded-2xl bg-slate-50 border-2 border-[#059669] p-4 space-y-3"
+        >
+          <h3 className="text-sm font-extrabold text-[#0F172A]">
+            Registrar Nuevo Repartidor
+          </h3>
+
+          <div>
+            <label
+              htmlFor="new-driver-name"
+              className="block text-xs font-extrabold text-slate-700 mb-1"
+            >
+              Nombre completo *
+            </label>
+            <input
+              id="new-driver-name"
+              type="text"
+              required
+              value={fullName}
+              onChange={(e) => setFullName(e.target.value)}
+              placeholder="Ej: Mateo Vargas"
+              className="w-full px-3 py-2 rounded-xl border-2 border-slate-300 bg-white text-sm font-semibold text-[#0F172A] focus:border-[#059669] focus:outline-none"
+            />
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+            <div>
+              <label
+                htmlFor="new-driver-phone"
+                className="block text-xs font-extrabold text-slate-700 mb-1"
+              >
+                Teléfono WhatsApp
+              </label>
+              <input
+                id="new-driver-phone"
+                type="tel"
+                value={phone}
+                onChange={(e) => setPhone(e.target.value)}
+                placeholder="3123456789"
+                className="w-full px-3 py-2 rounded-xl border-2 border-slate-300 bg-white text-sm font-semibold text-[#0F172A] focus:border-[#059669] focus:outline-none"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="new-driver-plate"
+                className="block text-xs font-extrabold text-slate-700 mb-1"
+              >
+                Placa Moto/Vehículo
+              </label>
+              <input
+                id="new-driver-plate"
+                type="text"
+                value={vehiclePlate}
+                onChange={(e) => setVehiclePlate(e.target.value.toUpperCase())}
+                placeholder="KLM-45G"
+                className="w-full px-3 py-2 rounded-xl border-2 border-slate-300 bg-white text-sm font-mono font-extrabold text-[#0F172A] uppercase focus:border-[#059669] focus:outline-none"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="new-driver-commission"
+                className="block text-xs font-extrabold text-slate-700 mb-1"
+              >
+                Comisión Central (%)
+              </label>
+              <input
+                id="new-driver-commission"
+                type="number"
+                min={0}
+                max={100}
+                step={1}
+                required
+                value={commissionPctRaw}
+                onChange={(e) => setCommissionPctRaw(e.target.value)}
+                className="w-full px-3 py-2 rounded-xl border-2 border-slate-300 bg-white text-sm font-extrabold text-[#0F172A] focus:border-[#059669] focus:outline-none"
+              />
+            </div>
+          </div>
+
+          <div className="flex items-center justify-end gap-2 pt-1">
+            <button
+              type="button"
+              onClick={() => setShowRegisterForm(false)}
+              className="px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs font-bold text-slate-700 cursor-pointer"
+            >
+              Cancelar
+            </button>
+            <button
+              type="submit"
+              disabled={creating}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#059669] hover:bg-[#047857] text-white text-xs font-extrabold cursor-pointer disabled:opacity-60"
+            >
+              <UserPlus className="w-3.5 h-3.5" />
+              {creating ? 'Guardando...' : 'Guardar Repartidor'}
+            </button>
+          </div>
+        </form>
+      )}
+
+      {/* Lista de Repartidores */}
+      <div className="space-y-2.5">
+        {sortedDrivers.map((driver) => {
+          const state = classifyDriver(driver);
+          const currentOrder = activeOrdersByDriver.get(driver.id);
+          const pct = Math.round(driver.commission_rate * 100);
+          const isEditing = editingCommissionId === driver.id;
+
+          return (
+            <div
+              key={driver.id}
+              className={`rounded-2xl border-2 p-3.5 space-y-2.5 transition-colors ${
+                state === 'available'
+                  ? 'bg-emerald-50/40 border-emerald-300'
+                  : state === 'busy'
+                  ? 'bg-amber-50/40 border-amber-300'
+                  : 'bg-slate-50 border-slate-200'
+              }`}
+            >
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div className="space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-extrabold text-sm text-[#0F172A]">
+                      {driver.full_name}
+                    </span>
+                    {driver.vehicle_plate && (
+                      <span className="px-2 py-0.5 rounded-md bg-amber-100 border border-amber-400 text-[#0F172A] font-mono font-black text-xs">
+                        {driver.vehicle_plate}
+                      </span>
+                    )}
+                  </div>
+
+                  <div>
+                    {state === 'available' && (
+                      <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-extrabold bg-emerald-100 text-[#065F46] border border-emerald-400">
+                        <span className="w-2 h-2 rounded-full bg-[#059669]" />
+                        Conectado (Disponible)
+                      </span>
+                    )}
+                    {state === 'busy' && (
+                      <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-extrabold bg-amber-100 text-[#78350F] border border-amber-400">
+                        <span className="w-2 h-2 rounded-full bg-[#D97706]" />
+                        En servicio ({currentOrder?.order_code})
+                      </span>
+                    )}
+                    {state === 'offline' && (
+                      <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-bold bg-slate-200 text-slate-700 border border-slate-300">
+                        <span className="w-2 h-2 rounded-full bg-slate-500" />
+                        Desconectado
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                {/* Control inline de comisión */}
+                <div className="flex items-center gap-1">
+                  {isEditing ? (
+                    <div className="inline-flex items-center gap-1 bg-white border-2 border-[#059669] rounded-xl px-2 py-1">
+                      <input
+                        type="number"
+                        min={0}
+                        max={100}
+                        step={1}
+                        aria-label={`Porcentaje de comisión para ${driver.full_name}`}
+                        value={editingPctValue}
+                        onChange={(e) => setEditingPctValue(e.target.value)}
+                        className="w-12 text-xs font-extrabold text-[#0F172A] text-right focus:outline-none"
+                      />
+                      <span className="text-xs font-extrabold text-slate-600">
+                        %
+                      </span>
+                      <button
+                        type="button"
+                        disabled={savingCommissionId === driver.id}
+                        onClick={() => handleSaveCommission(driver)}
+                        className="p-1 rounded-lg bg-[#059669] text-white cursor-pointer"
+                        title="Guardar comisión"
+                      >
+                        <Check className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setEditingCommissionId(null)}
+                        className="p-1 rounded-lg bg-slate-100 text-slate-700 cursor-pointer"
+                        title="Cancelar edición"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => handleStartEditCommission(driver)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-white hover:bg-slate-100 border border-slate-300 text-xs font-extrabold text-slate-800 cursor-pointer transition-colors"
+                      title="Editar porcentaje de comisión para la central"
+                    >
+                      <Percent className="w-3 h-3 text-[#059669]" />
+                      Comisión: {pct}%
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* Teléfono y última actualización GPS */}
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-700 pt-0.5">
+                <div className="flex items-center gap-2">
+                  <span className="inline-flex items-center gap-1 font-semibold">
+                    <Phone className="w-3.5 h-3.5 text-slate-500" />
+                    {driver.phone || 'Sin teléfono'}
+                  </span>
+                  {driver.phone && (
+                    <a
+                      href={buildWhatsAppUrl(driver.phone)}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-[#065F46] border border-emerald-300 font-extrabold"
+                    >
+                      <MessageCircle className="w-3 h-3" />
+                      WA
+                    </a>
+                  )}
+                </div>
+
+                <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-600">
+                  <MapPin className="w-3.5 h-3.5 text-slate-500" />
+                  {driver.last_lat !== null && driver.last_lng !== null ? (
+                    <>
+                      GPS {formatColombiaTime(driver.last_location_at)} (
+                      {driver.last_lat.toFixed(3)}, {driver.last_lng.toFixed(3)})
+                    </>
+                  ) : (
+                    'Sin reporte GPS'
+                  )}
+                </span>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </section>
+  );
+}
