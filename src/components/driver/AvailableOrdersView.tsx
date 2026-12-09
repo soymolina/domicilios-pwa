@@ -3,7 +3,6 @@
 import React from 'react';
 import {
   Banknote,
-  BellRing,
   Check,
   Clock,
   FileText,
@@ -29,7 +28,6 @@ interface AvailableOrdersViewProps {
   onGoOnline: () => Promise<void>;
   onAcceptOrder: (orderId: string) => Promise<void>;
   onRejectOffer: (offerId: string) => Promise<void>;
-  onTestSound: () => Promise<void>;
 }
 
 const OFFER_TOTAL_SECONDS = 25;
@@ -185,7 +183,6 @@ export function AvailableOrdersView({
   onGoOnline,
   onAcceptOrder,
   onRejectOffer,
-  onTestSound,
 }: AvailableOrdersViewProps) {
   if (!driver.is_online) {
     return (
@@ -346,14 +343,6 @@ export function AvailableOrdersView({
               Tu ubicación GPS está activa. Escucharás una alerta sonora apenas
               la central publique un domicilio.
             </p>
-            <button
-              type="button"
-              onClick={() => void onTestSound()}
-              className="mt-4 inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl border-2 border-slate-300 bg-slate-50 px-4 py-2 text-sm font-extrabold text-slate-900 transition hover:bg-slate-100"
-            >
-              <BellRing className="h-4 w-4 text-emerald-700" />
-              <span>Probar timbre</span>
-            </button>
           </div>
         ) : (
           <div className="space-y-4">

@@ -1059,6 +1059,26 @@ export async function updateProfileName(
   return normalizeProfileRow(data as Profile);
 }
 
+export async function changeMyPassword(newPassword: string): Promise<void> {
+  if (newPassword.length < 6) {
+    throw new Error('La nueva contraseña debe tener al menos 6 caracteres.');
+  }
+
+  if (isDemoMode()) {
+    return;
+  }
+
+  const supabase = getSupabaseClient();
+  if (!supabase) throw new Error('Cliente Supabase no disponible.');
+
+  const { error } = await supabase.auth.updateUser({ password: newPassword });
+  if (error) {
+    throw new Error(
+      error.message || 'No fue posible actualizar tu contraseña.'
+    );
+  }
+}
+
 export async function updateDriverCommission(
   driverId: string,
   commissionRate: number

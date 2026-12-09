@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import dynamic from 'next/dynamic';
 import {
   AlertCircle,
@@ -62,6 +62,10 @@ export function NewOrderForm({ drivers, onOrderCreated }: NewOrderFormProps) {
   const [activePinMode, setActivePinMode] = useState<'pickup' | 'delivery'>('pickup');
   const [pickupCoords, setPickupCoords] = useState<GeoCoords | null>(null);
   const [deliveryCoords, setDeliveryCoords] = useState<GeoCoords | null>(null);
+  const [resolvingPickup, setResolvingPickup] = useState(false);
+  const [resolvingDelivery, setResolvingDelivery] = useState(false);
+  const pickupGeoReqRef = useRef(0);
+  const deliveryGeoReqRef = useRef(0);
 
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
@@ -70,6 +74,52 @@ export function NewOrderForm({ drivers, onOrderCreated }: NewOrderFormProps) {
   const parsedFee = Math.max(0, Math.round(Number(deliveryFeeRaw) || 0));
   const parsedCash = Math.max(0, Math.round(Number(cashToCollectRaw) || 0));
   const mapExpanded = showMap || dispatchMode === 'nearest';
+
+  const resolveAddressFromCoords = async (coords: GeoCoords): Promise<string> => {
+    const fallback = `Pin (${coords.lat.toFixed(4)}, ${coords.lng.toFixed(4)})`;
+    try {
+      const res = await fetch(
+        `/api/geocode/reverse?lat=${encodeURIComponent(
+          String(coords.lat)
+        )}&lng=${encodeURIComponent(String(coords.lng))}`
+      );
+      if (!res.ok) return fallback;
+      const data = (await res.json()) as { address?: string };
+      return data.address?.trim() || fallback;
+    } catch {
+      return fallback;
+    }
+  };
+
+  const handlePickupCoordsChange = (coords: GeoCoords | null) => {
+    setPickupCoords(coords);
+    const reqId = ++pickupGeoReqRef.current;
+    if (!coords) {
+      setResolvingPickup(false);
+      return;
+    }
+    setResolvingPickup(true);
+    void resolveAddressFromCoords(coords).then((address) => {
+      if (pickupGeoReqRef.current !== reqId) return;
+      setPickupAddress(address);
+      setResolvingPickup(false);
+    });
+  };
+
+  const handleDeliveryCoordsChange = (coords: GeoCoords | null) => {
+    setDeliveryCoords(coords);
+    const reqId = ++deliveryGeoReqRef.current;
+    if (!coords) {
+      setResolvingDelivery(false);
+      return;
+    }
+    setResolvingDelivery(true);
+    void resolveAddressFromCoords(coords).then((address) => {
+      if (deliveryGeoReqRef.current !== reqId) return;
+      setDeliveryAddress(address);
+      setResolvingDelivery(false);
+    });
+  };
 
   const handleSelectDispatchMode = (mode: DispatchMode) => {
     setDispatchMode(mode);
@@ -184,7 +234,7 @@ export function NewOrderForm({ drivers, onOrderCreated }: NewOrderFormProps) {
             <button
               type="button"
               onClick={() => {
-                setPickupCoords({
+                handlePickupCoordsChange({
                   lat: DEFAULT_CITY_CENTER.lat,
                   lng: DEFAULT_CITY_CENTER.lng,
                 });
@@ -261,9 +311,14 @@ export function NewOrderForm({ drivers, onOrderCreated }: NewOrderFormProps) {
             <div>
               <label
                 htmlFor="order-pickup-address"
-                className="block text-[11px] font-extrabold uppercase tracking-wide text-[#065F46] mb-1"
+                className="flex items-center justify-between gap-2 text-[11px] font-extrabold uppercase tracking-wide text-[#065F46] mb-1"
               >
-                Dirección de Recogida *
+                <span>Dirección de Recogida *</span>
+                {resolvingPickup && (
+                  <span className="text-[10px] font-bold normal-case tracking-normal text-[#059669]">
+                    Ubicando dirección...
+                  </span>
+                )}
               </label>
               <input
                 id="order-pickup-address"
@@ -279,9 +334,14 @@ export function NewOrderForm({ drivers, onOrderCreated }: NewOrderFormProps) {
             <div>
               <label
                 htmlFor="order-delivery-address"
-                className="block text-[11px] font-extrabold uppercase tracking-wide text-[#92400E] mb-1"
+                className="flex items-center justify-between gap-2 text-[11px] font-extrabold uppercase tracking-wide text-[#92400E] mb-1"
               >
-                Dirección de Entrega *
+                <span>Dirección de Entrega *</span>
+                {resolvingDelivery && (
+                  <span className="text-[10px] font-bold normal-case tracking-normal text-[#B45309]">
+                    Ubicando dirección...
+                  </span>
+                )}
               </label>
               <input
                 id="order-delivery-address"
@@ -510,8 +570,8 @@ export function NewOrderForm({ drivers, onOrderCreated }: NewOrderFormProps) {
               deliveryCoords={deliveryCoords}
               activePinMode={activePinMode}
               onChangePinMode={setActivePinMode}
-              onChangePickup={setPickupCoords}
-              onChangeDelivery={setDeliveryCoords}
+              onChangePickup={handlePickupCoordsChange}
+              onChangeDelivery={handleDeliveryCoordsChange}
               onlineDrivers={drivers}
               requiredPickup={dispatchMode === 'nearest'}
             />

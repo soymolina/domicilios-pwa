@@ -3,14 +3,12 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
-  BellRing,
   CheckCircle2,
   ClipboardList,
   LocateFixed,
   Power,
   Radio,
   ShieldOff,
-  Volume2,
   Wallet,
   X,
 } from 'lucide-react';
@@ -178,7 +176,6 @@ export default function DriverHomePage() {
   const [busyOrderId, setBusyOrderId] = useState<string | null>(null);
   const [statusUpdating, setStatusUpdating] = useState<boolean>(false);
   const [gpsMode, setGpsMode] = useState<GpsSourceMode>('checking');
-  const [testingChime, setTestingChime] = useState<boolean>(false);
 
   const [collisionAlert, setCollisionAlert] = useState<string | null>(null);
   const [feedbackToast, setFeedbackToast] = useState<string | null>(null);
@@ -494,16 +491,6 @@ export default function DriverHomePage() {
     }
   };
 
-  const handleTestSound = async () => {
-    setTestingChime(true);
-    await unlockAudioContext();
-    await playNewOrderAlert();
-    showToast('Timbre de alerta Web Audio reproducido correctamente.');
-    window.setTimeout(() => {
-      setTestingChime(false);
-    }, 900);
-  };
-
   const handleAcceptOrder = async (orderId: string) => {
     if (busyOrderId) return;
     setBusyOrderId(orderId);
@@ -692,7 +679,7 @@ export default function DriverHomePage() {
             </span>
           </button>
 
-          {/* Barra de Estado GPS (45s) + Botón accesible "Probar timbre" */}
+          {/* Barra de Estado GPS (45s) */}
           <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
             <button
               type="button"
@@ -720,23 +707,6 @@ export default function DriverHomePage() {
                   <span>GPS en pausa</span>
                 </>
               )}
-            </button>
-
-            <button
-              type="button"
-              onClick={() => void handleTestSound()}
-              className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border-2 px-3.5 py-1.5 text-xs font-black transition active:scale-[0.98] ${
-                testingChime
-                  ? 'border-emerald-700 bg-emerald-100 text-emerald-950'
-                  : 'border-slate-900 bg-white text-slate-950 hover:bg-slate-100'
-              }`}
-            >
-              {testingChime ? (
-                <Volume2 className="h-4 w-4 text-emerald-700 animate-bounce" />
-              ) : (
-                <BellRing className="h-4 w-4 text-emerald-700" />
-              )}
-              <span>Probar timbre</span>
             </button>
           </div>
         </section>
@@ -821,7 +791,6 @@ export default function DriverHomePage() {
             onGoOnline={handleToggleConnection}
             onAcceptOrder={handleAcceptOrder}
             onRejectOffer={handleRejectOffer}
-            onTestSound={handleTestSound}
           />
         )
       ) : (

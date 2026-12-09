@@ -1,11 +1,12 @@
 'use client';
 
-import React from 'react';
+import React, { useState } from 'react';
 import Link from 'next/link';
 import {
   ArrowRight,
   Bike,
   Building2,
+  KeyRound,
   LogIn,
   LogOut,
   ShieldAlert,
@@ -16,6 +17,7 @@ import {
   useDriverSession,
 } from '@/components/driver/DriverSessionContext';
 import { unlockAudioContext } from '@/components/driver/alertSound';
+import { ChangePasswordModal } from '@/components/driver/ChangePasswordModal';
 
 function DriverLayoutShell({ children }: { children: React.ReactNode }) {
   const {
@@ -28,6 +30,7 @@ function DriverLayoutShell({ children }: { children: React.ReactNode }) {
     activateDemoDriver,
     logoutDriver,
   } = useDriverSession();
+  const [showPasswordModal, setShowPasswordModal] = useState(false);
 
   if (loadingSession) {
     return (
@@ -223,19 +226,21 @@ function DriverLayoutShell({ children }: { children: React.ReactNode }) {
           </div>
 
           <div className="flex shrink-0 items-center gap-1.5">
-            <Link
-              href="/login"
-              aria-label="Ir a pantalla de acceso"
-              className="inline-flex min-h-[38px] items-center gap-1 rounded-xl border border-slate-300 bg-slate-50 px-2.5 py-1.5 text-xs font-extrabold text-slate-800 transition hover:bg-slate-100"
+            <button
+              type="button"
+              onClick={() => setShowPasswordModal(true)}
+              aria-label="Cambiar contraseña"
+              className="inline-flex min-h-[38px] items-center gap-1 rounded-xl border border-slate-300 bg-slate-50 px-2.5 py-1.5 text-xs font-extrabold text-slate-800 transition hover:bg-slate-100 cursor-pointer"
             >
-              <span>Cuenta</span>
-            </Link>
+              <KeyRound className="h-3.5 w-3.5 text-[#059669]" />
+              <span>Clave</span>
+            </button>
             <button
               type="button"
               onClick={() => void logoutDriver()}
               aria-label="Cerrar sesión"
               title="Cerrar sesión"
-              className="inline-flex min-h-[38px] items-center justify-center rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 text-slate-700 transition hover:bg-red-50 hover:text-red-700"
+              className="inline-flex min-h-[38px] items-center justify-center rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 text-slate-700 transition hover:bg-red-50 hover:text-red-700 cursor-pointer"
             >
               <LogOut className="h-4 w-4" />
             </button>
@@ -244,6 +249,11 @@ function DriverLayoutShell({ children }: { children: React.ReactNode }) {
       </header>
 
       <main className="mx-auto max-w-lg px-4 pt-4 pb-28">{children}</main>
+
+      <ChangePasswordModal
+        open={showPasswordModal}
+        onClose={() => setShowPasswordModal(false)}
+      />
     </div>
   );
 }

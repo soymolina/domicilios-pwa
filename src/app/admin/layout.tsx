@@ -328,17 +328,6 @@ export default function AdminLayout({
             </button>
 
             <Link
-              href="/driver"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border-2 border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-[#065F46] text-xs font-extrabold transition-colors"
-              title="Abrir vista móvil del repartidor en otra pestaña"
-            >
-              <Bike className="w-3.5 h-3.5" />
-              <span>App /driver</span>
-            </Link>
-
-            <Link
               href="/login"
               className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border-2 border-slate-300 bg-slate-50 hover:bg-slate-100 text-slate-800 text-xs font-extrabold transition-colors"
             >
