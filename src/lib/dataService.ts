@@ -876,29 +876,41 @@ export async function createDriver(input: CreateDriverInput): Promise<Profile> {
   const supabase = getSupabaseClient();
   if (!supabase) throw new Error('Cliente Supabase no disponible.');
 
-  const { data, error } = await supabase
-    .from('profiles')
-    .insert({
-      id: makeId('driver'),
+  const { data: sessionData } = await supabase.auth.getSession();
+  const accessToken = sessionData.session?.access_token;
+  if (!accessToken) {
+    throw new Error('Tu sesión expiró. Vuelve a iniciar sesión.');
+  }
+
+  const response = await fetch('/api/admin/drivers', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${accessToken}`,
+    },
+    body: JSON.stringify({
       full_name: input.full_name.trim(),
       phone: cleanPhone,
-      role: 'driver',
       vehicle_plate: cleanPlate,
-      is_online: false,
       commission_rate: normalizedRate,
-    })
-    .select('*')
-    .single();
+      email: input.email?.trim() || '',
+      password: input.password || '',
+    }),
+  });
 
-  if (error || !data) {
+  const payload = (await response.json().catch(() => ({}))) as {
+    profile?: Profile;
+    error?: string;
+  };
+
+  if (!response.ok || !payload.profile) {
     throw new Error(
-      error?.message ||
-        'Para registrar repartidores en Supabase producción, crea primero su cuenta en Supabase Auth.'
+      payload.error || 'No fue posible registrar el repartidor.'
     );
   }
 
   notifyRealtimeSubscribers();
-  return normalizeProfileRow(data as Profile);
+  return normalizeProfileRow(payload.profile);
 }
 
 export async function updateDriverCommission(

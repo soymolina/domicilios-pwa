@@ -87,6 +87,7 @@ export interface CreateDriverInput {
   /** Acepta decimal (0.20) o porcentaje (20), normalizado a decimal 0..1 */
   commission_rate?: number;
   email?: string | null;
+  password?: string;
 }
 
 export interface AcceptOrderResult {

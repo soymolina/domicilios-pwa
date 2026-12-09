@@ -14,7 +14,7 @@ import {
   X,
 } from 'lucide-react';
 import type { Order, Profile } from '@/types/database';
-import { createDriver, updateDriverCommission } from '@/lib/dataService';
+import { createDriver, isDemoMode, updateDriverCommission } from '@/lib/dataService';
 import { buildWhatsAppUrl, formatColombiaTime } from '@/lib/format';
 
 interface DriversRealtimePanelProps {
@@ -30,8 +30,11 @@ export function DriversRealtimePanel({
   orders,
   onChanged,
 }: DriversRealtimePanelProps) {
+  const [demoMode] = useState<boolean>(() => isDemoMode());
   const [showRegisterForm, setShowRegisterForm] = useState(false);
   const [fullName, setFullName] = useState('');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
   const [phone, setPhone] = useState('');
   const [vehiclePlate, setVehiclePlate] = useState('');
   const [commissionPctRaw, setCommissionPctRaw] = useState('20');
@@ -97,6 +100,17 @@ export function DriversRealtimePanel({
       return;
     }
 
+    if (!demoMode) {
+      if (!email.trim() || !email.includes('@')) {
+        setErrorMsg('Ingresa un correo electrónico válido para que el repartidor inicie sesión.');
+        return;
+      }
+      if (password.length < 6) {
+        setErrorMsg('La contraseña debe tener al menos 6 caracteres.');
+        return;
+      }
+    }
+
     const pct = Number(commissionPctRaw);
     if (!Number.isFinite(pct) || pct < 0 || pct > 100) {
       setErrorMsg('El porcentaje de comisión debe estar entre 0% y 100%.');
@@ -107,11 +121,15 @@ export function DriversRealtimePanel({
     try {
       const created = await createDriver({
         full_name: fullName.trim(),
+        email: email.trim() || null,
+        password: password || undefined,
         phone: phone.trim() || null,
         vehicle_plate: vehiclePlate.trim().toUpperCase() || null,
         commission_rate: pct / 100,
       });
       setFullName('');
+      setEmail('');
+      setPassword('');
       setPhone('');
       setVehiclePlate('');
       setCommissionPctRaw('20');
@@ -271,6 +289,45 @@ export function DriversRealtimePanel({
               placeholder="Ej: Mateo Vargas"
               className="w-full px-3 py-2 rounded-xl border-2 border-slate-300 bg-white text-sm font-semibold text-[#0F172A] focus:border-[#059669] focus:outline-none"
             />
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <div>
+              <label
+                htmlFor="new-driver-email"
+                className="block text-xs font-extrabold text-slate-700 mb-1"
+              >
+                Correo de acceso {!demoMode && '*'}
+              </label>
+              <input
+                id="new-driver-email"
+                type="email"
+                required={!demoMode}
+                value={email}
+                onChange={(e) => setEmail(e.target.value)}
+                placeholder="repartidor@correo.com"
+                className="w-full px-3 py-2 rounded-xl border-2 border-slate-300 bg-white text-sm font-semibold text-[#0F172A] focus:border-[#059669] focus:outline-none"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="new-driver-password"
+                className="block text-xs font-extrabold text-slate-700 mb-1"
+              >
+                Contraseña (mín. 6) {!demoMode && '*'}
+              </label>
+              <input
+                id="new-driver-password"
+                type="password"
+                minLength={demoMode ? undefined : 6}
+                required={!demoMode}
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                placeholder="••••••"
+                className="w-full px-3 py-2 rounded-xl border-2 border-slate-300 bg-white text-sm font-semibold text-[#0F172A] focus:border-[#059669] focus:outline-none"
+              />
+            </div>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
