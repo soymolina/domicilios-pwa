@@ -296,6 +296,10 @@ BEGIN
 END;
 $$;
 
+GRANT USAGE ON SCHEMA public TO authenticated, anon, service_role;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.profiles, public.orders, public.order_offers TO authenticated, service_role;
+GRANT USAGE, SELECT ON SEQUENCE public.orders_code_seq TO authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.is_admin() TO authenticated, anon, service_role;
 GRANT EXECUTE ON FUNCTION public.accept_order(UUID, UUID) TO authenticated, anon, service_role;
 
 -- ============================================================================
