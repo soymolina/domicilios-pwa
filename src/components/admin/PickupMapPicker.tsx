@@ -1,7 +1,16 @@
 'use client';
 
 import React, { useEffect, useRef, useState } from 'react';
-import L from 'leaflet';
+import {
+  Map as MapLibreMap,
+  Marker,
+  NavigationControl,
+  Popup,
+  setWorkerUrl,
+  type GeoJSONSource,
+  type MapMouseEvent,
+} from 'maplibre-gl';
+import 'maplibre-gl/dist/maplibre-gl.css';
 import {
   Crosshair,
   LocateFixed,
@@ -14,24 +23,21 @@ import {
 import type { Profile } from '@/types/database';
 import { DEFAULT_CITY_CENTER, haversineDistanceKm } from '@/lib/geo';
 
+if (typeof window !== 'undefined') {
+  setWorkerUrl(
+    new URL('maplibre-gl/dist/maplibre-gl-worker.mjs', import.meta.url).toString()
+  );
+}
+
 type MapTheme = 'day' | 'night';
 
 const MAP_THEME_STORAGE_KEY = 'nexa_admin_map_theme';
+const ROUTE_SOURCE_ID = 'nexa-route-source';
+const ROUTE_LAYER_ID = 'nexa-route-layer';
 
-const TILE_LAYERS: Record<
-  MapTheme,
-  { url: string; attribution: string; maxZoom: number }
-> = {
-  day: {
-    url: 'https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png',
-    attribution: '&copy; OpenStreetMap &copy; CARTO',
-    maxZoom: 20,
-  },
-  night: {
-    url: 'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png',
-    attribution: '&copy; OpenStreetMap &copy; CARTO',
-    maxZoom: 20,
-  },
+const MAP_STYLES: Record<MapTheme, string> = {
+  day: 'https://tiles.openfreemap.org/styles/liberty',
+  night: 'https://tiles.openfreemap.org/styles/fiord',
 };
 
 export interface GeoCoords {
@@ -50,49 +56,113 @@ interface PickupMapPickerProps {
   requiredPickup?: boolean;
 }
 
-function createPinIcon(label: string, bgHex: string, borderHex: string): L.DivIcon {
-  return L.divIcon({
-    className: 'domicentral-custom-pin',
-    html: `<div style="
-      width: 32px;
-      height: 32px;
-      border-radius: 9999px;
-      background: ${bgHex};
-      border: 3px solid ${borderHex};
-      color: #FFFFFF;
-      font-weight: 900;
-      font-size: 13px;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      box-shadow: 0 3px 8px rgba(15, 23, 42, 0.38);
-    ">${label}</div>`,
-    iconSize: [32, 32],
-    iconAnchor: [16, 16],
-  });
+function createPinElement(
+  label: 'R' | 'E',
+  bgHex: string,
+  titleText: string
+): HTMLDivElement {
+  const el = document.createElement('div');
+  el.title = titleText;
+  el.style.width = '32px';
+  el.style.height = '32px';
+  el.style.borderRadius = '9999px';
+  el.style.background = bgHex;
+  el.style.border = '3px solid #FFFFFF';
+  el.style.color = '#FFFFFF';
+  el.style.fontWeight = '900';
+  el.style.fontSize = '13px';
+  el.style.display = 'flex';
+  el.style.alignItems = 'center';
+  el.style.justifyContent = 'center';
+  el.style.boxShadow = '0 3px 8px rgba(15, 23, 42, 0.38)';
+  el.style.cursor = 'pointer';
+  el.textContent = label;
+  return el;
 }
 
-function createDriverDotIcon(plateOrInitial: string, isNight = false): L.DivIcon {
-  const bg = isNight ? '#064E3B' : '#0F172A';
-  const shadow = isNight
+function createDriverBadgeElement(
+  plateOrInitial: string,
+  titleText: string,
+  isNight: boolean
+): HTMLDivElement {
+  const el = document.createElement('div');
+  el.title = titleText;
+  el.style.padding = '2px 7px';
+  el.style.borderRadius = '9999px';
+  el.style.background = isNight ? '#064E3B' : '#0F172A';
+  el.style.border = '2px solid #34D399';
+  el.style.color = '#FFFFFF';
+  el.style.fontWeight = '800';
+  el.style.fontSize = '10px';
+  el.style.whiteSpace = 'nowrap';
+  el.style.cursor = 'pointer';
+  el.style.boxShadow = isNight
     ? '0 0 0 2px rgba(52, 211, 153, 0.3), 0 2px 8px rgba(0, 0, 0, 0.65)'
     : '0 2px 6px rgba(15, 23, 42, 0.35)';
+  el.textContent = plateOrInitial;
+  return el;
+}
 
-  return L.divIcon({
-    className: 'domicentral-driver-pin',
-    html: `<div style="
-      padding: 2px 6px;
-      border-radius: 9999px;
-      background: ${bg};
-      border: 2px solid #34D399;
-      color: #FFFFFF;
-      font-weight: 800;
-      font-size: 10px;
-      white-space: nowrap;
-      box-shadow: ${shadow};
-    ">${plateOrInitial}</div>`,
-    iconSize: [52, 22],
-    iconAnchor: [26, 11],
+function syncRouteLayer(
+  map: MapLibreMap,
+  pickup: GeoCoords | null,
+  delivery: GeoCoords | null,
+  isNight: boolean
+): void {
+  if (!map.isStyleLoaded()) return;
+
+  const lineColor = isNight ? '#34D399' : '#059669';
+  const data = {
+    type: 'FeatureCollection' as const,
+    features:
+      pickup && delivery
+        ? [
+            {
+              type: 'Feature' as const,
+              properties: {},
+              geometry: {
+                type: 'LineString' as const,
+                coordinates: [
+                  [pickup.lng, pickup.lat],
+                  [delivery.lng, delivery.lat],
+                ],
+              },
+            },
+          ]
+        : [],
+  };
+
+  const existingSource = map.getSource(ROUTE_SOURCE_ID) as
+    | GeoJSONSource
+    | undefined;
+  if (existingSource) {
+    existingSource.setData(data);
+    if (map.getLayer(ROUTE_LAYER_ID)) {
+      map.setPaintProperty(ROUTE_LAYER_ID, 'line-color', lineColor);
+    }
+    return;
+  }
+
+  if (!pickup || !delivery) return;
+
+  map.addSource(ROUTE_SOURCE_ID, {
+    type: 'geojson',
+    data,
+  });
+
+  map.addLayer({
+    id: ROUTE_LAYER_ID,
+    type: 'line',
+    source: ROUTE_SOURCE_ID,
+    layout: {
+      'line-join': 'round',
+      'line-cap': 'round',
+    },
+    paint: {
+      'line-color': lineColor,
+      'line-width': 4,
+      'line-dasharray': [2, 2],
+    },
   });
 }
 
@@ -106,15 +176,6 @@ export default function PickupMapPicker({
   onlineDrivers = [],
   requiredPickup = false,
 }: PickupMapPickerProps) {
-  const containerRef = useRef<HTMLDivElement | null>(null);
-  const mapRef = useRef<L.Map | null>(null);
-  const layerGroupRef = useRef<L.LayerGroup | null>(null);
-  const tileLayerRef = useRef<L.TileLayer | null>(null);
-  const activeModeRef = useRef<'pickup' | 'delivery'>(activePinMode);
-  const onChangePickupRef = useRef(onChangePickup);
-  const onChangeDeliveryRef = useRef(onChangeDelivery);
-  const [locating, setLocating] = useState(false);
-  const [geoError, setGeoError] = useState<string | null>(null);
   const [mapTheme, setMapTheme] = useState<MapTheme>(() => {
     if (typeof window === 'undefined') return 'day';
     try {
@@ -125,6 +186,21 @@ export default function PickupMapPicker({
       return 'day';
     }
   });
+
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const mapRef = useRef<MapLibreMap | null>(null);
+  const markersRef = useRef<Marker[]>([]);
+  const appliedThemeRef = useRef<MapTheme>(mapTheme);
+
+  const activeModeRef = useRef<'pickup' | 'delivery'>(activePinMode);
+  const onChangePickupRef = useRef(onChangePickup);
+  const onChangeDeliveryRef = useRef(onChangeDelivery);
+  const pickupCoordsRef = useRef(pickupCoords);
+  const deliveryCoordsRef = useRef(deliveryCoords);
+  const mapThemeRef = useRef<MapTheme>(mapTheme);
+
+  const [locating, setLocating] = useState(false);
+  const [geoError, setGeoError] = useState<string | null>(null);
 
   useEffect(() => {
     activeModeRef.current = activePinMode;
@@ -138,29 +214,70 @@ export default function PickupMapPicker({
     onChangeDeliveryRef.current = onChangeDelivery;
   }, [onChangeDelivery]);
 
-  // Inicialización de instancia Leaflet
+  useEffect(() => {
+    pickupCoordsRef.current = pickupCoords;
+  }, [pickupCoords]);
+
+  useEffect(() => {
+    deliveryCoordsRef.current = deliveryCoords;
+  }, [deliveryCoords]);
+
+  useEffect(() => {
+    mapThemeRef.current = mapTheme;
+  }, [mapTheme]);
+
+  // Inicialización única de instancia MapLibre GL JS (OpenFreeMap sin API key)
   useEffect(() => {
     const el = containerRef.current;
     if (!el || mapRef.current) return;
 
-    const initialCenter: [number, number] = pickupCoords
-      ? [pickupCoords.lat, pickupCoords.lng]
-      : [DEFAULT_CITY_CENTER.lat, DEFAULT_CITY_CENTER.lng];
+    const initialCenter: [number, number] = pickupCoordsRef.current
+      ? [pickupCoordsRef.current.lng, pickupCoordsRef.current.lat]
+      : [DEFAULT_CITY_CENTER.lng, DEFAULT_CITY_CENTER.lat];
 
-    const map = L.map(el, {
-      center: initialCenter,
-      zoom: 14,
-      zoomControl: true,
+    let map: MapLibreMap;
+    try {
+      map = new MapLibreMap({
+        container: el,
+        style: MAP_STYLES[mapThemeRef.current],
+        center: initialCenter,
+        zoom: 14,
+        attributionControl: { compact: true },
+      });
+    } catch {
+      const errorTimer = window.setTimeout(() => {
+        setGeoError(
+          'No se pudo inicializar el mapa vectorial en este navegador (WebGL requerido).'
+        );
+      }, 0);
+      return () => {
+        window.clearTimeout(errorTimer);
+      };
+    }
+
+    appliedThemeRef.current = mapThemeRef.current;
+    map.addControl(
+      new NavigationControl({ showCompass: true, visualizePitch: true }),
+      'top-left'
+    );
+
+    map.on('style.load', () => {
+      try {
+        syncRouteLayer(
+          map,
+          pickupCoordsRef.current,
+          deliveryCoordsRef.current,
+          mapThemeRef.current === 'night'
+        );
+      } catch {
+        // Ignorar errores transitorios mientras carga el estilo
+      }
     });
 
-    const layerGroup = L.layerGroup().addTo(map);
-    mapRef.current = map;
-    layerGroupRef.current = layerGroup;
-
-    map.on('click', (evt: L.LeafletMouseEvent) => {
+    map.on('click', (evt: MapMouseEvent) => {
       const clicked = {
-        lat: Math.round(evt.latlng.lat * 100000) / 100000,
-        lng: Math.round(evt.latlng.lng * 100000) / 100000,
+        lat: Math.round(evt.lngLat.lat * 100000) / 100000,
+        lng: Math.round(evt.lngLat.lng * 100000) / 100000,
       };
       if (activeModeRef.current === 'pickup') {
         onChangePickupRef.current(clicked);
@@ -169,53 +286,46 @@ export default function PickupMapPicker({
       }
     });
 
-    const invalidateTimer = window.setTimeout(() => {
-      map.invalidateSize();
+    mapRef.current = map;
+
+    const resizeTimer = window.setTimeout(() => {
+      map.resize();
     }, 150);
 
     return () => {
-      window.clearTimeout(invalidateTimer);
+      window.clearTimeout(resizeTimer);
+      markersRef.current.forEach((marker) => marker.remove());
+      markersRef.current = [];
       map.remove();
       mapRef.current = null;
-      layerGroupRef.current = null;
-      tileLayerRef.current = null;
     };
-    // Solo se monta una vez en cliente; las capas se sincronizan en los efectos inferiores
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Aplicar capa CARTO HD Día / Noche sin recrear el mapa
+  // Cambio de estilo Día / Noche sin recrear el mapa
   useEffect(() => {
-    const map = mapRef.current;
-    if (!map) return;
-
-    if (tileLayerRef.current) {
-      map.removeLayer(tileLayerRef.current);
-    }
-
-    const cfg = TILE_LAYERS[mapTheme];
-    tileLayerRef.current = L.tileLayer(cfg.url, {
-      attribution: cfg.attribution,
-      subdomains: 'abcd',
-      maxZoom: cfg.maxZoom,
-    }).addTo(map);
-
     try {
       window.localStorage.setItem(MAP_THEME_STORAGE_KEY, mapTheme);
     } catch {
       // Ignorar si localStorage no está disponible
     }
+
+    const map = mapRef.current;
+    if (!map || appliedThemeRef.current === mapTheme) return;
+
+    appliedThemeRef.current = mapTheme;
+    map.setStyle(MAP_STYLES[mapTheme]);
   }, [mapTheme]);
 
-  // Sincronización de marcadores de recogida, entrega y repartidores conectados
+  // Sincronización de marcadores de repartidores, recogida, entrega y ruta
   useEffect(() => {
     const map = mapRef.current;
-    const group = layerGroupRef.current;
-    if (!map || !group) return;
+    if (!map) return;
 
-    group.clearLayers();
+    markersRef.current.forEach((marker) => marker.remove());
+    markersRef.current = [];
 
-    // Repartidores conectados con GPS válido
+    const isNight = mapTheme === 'night';
+
     onlineDrivers.forEach((driver) => {
       if (
         driver.is_online &&
@@ -224,46 +334,48 @@ export default function PickupMapPicker({
         typeof driver.last_lng === 'number' &&
         Number.isFinite(driver.last_lng)
       ) {
-        const tag = driver.vehicle_plate || driver.full_name.split(' ')[0] || 'Moto';
-        const marker = L.marker([driver.last_lat, driver.last_lng], {
-          icon: createDriverDotIcon(tag, mapTheme === 'night'),
-          interactive: true,
-        });
-        marker.bindTooltip(`${driver.full_name} (${driver.vehicle_plate || 'Sin placa'})`, {
-          direction: 'top',
-        });
-        marker.addTo(group);
+        const tag =
+          driver.vehicle_plate || driver.full_name.split(' ')[0] || 'Moto';
+        const label = `${driver.full_name} (${driver.vehicle_plate || 'Sin placa'})`;
+        const el = createDriverBadgeElement(tag, label, isNight);
+        const marker = new Marker({ element: el, anchor: 'center' })
+          .setLngLat([driver.last_lng, driver.last_lat])
+          .setPopup(new Popup({ offset: 16, closeButton: false }).setText(label))
+          .addTo(map);
+        markersRef.current.push(marker);
       }
     });
 
     if (pickupCoords) {
-      const pickupMarker = L.marker([pickupCoords.lat, pickupCoords.lng], {
-        icon: createPinIcon('R', '#059669', '#FFFFFF'),
-      });
-      pickupMarker.bindTooltip('Punto de Recogida (R)', { direction: 'top' });
-      pickupMarker.addTo(group);
+      const el = createPinElement('R', '#059669', 'Punto de Recogida (R)');
+      const marker = new Marker({ element: el, anchor: 'center' })
+        .setLngLat([pickupCoords.lng, pickupCoords.lat])
+        .setPopup(
+          new Popup({ offset: 18, closeButton: false }).setText(
+            'Punto de Recogida (R)'
+          )
+        )
+        .addTo(map);
+      markersRef.current.push(marker);
     }
 
     if (deliveryCoords) {
-      const deliveryMarker = L.marker([deliveryCoords.lat, deliveryCoords.lng], {
-        icon: createPinIcon('E', '#D97706', '#FFFFFF'),
-      });
-      deliveryMarker.bindTooltip('Punto de Entrega (E)', { direction: 'top' });
-      deliveryMarker.addTo(group);
+      const el = createPinElement('E', '#D97706', 'Punto de Entrega (E)');
+      const marker = new Marker({ element: el, anchor: 'center' })
+        .setLngLat([deliveryCoords.lng, deliveryCoords.lat])
+        .setPopup(
+          new Popup({ offset: 18, closeButton: false }).setText(
+            'Punto de Entrega (E)'
+          )
+        )
+        .addTo(map);
+      markersRef.current.push(marker);
     }
 
-    if (pickupCoords && deliveryCoords) {
-      L.polyline(
-        [
-          [pickupCoords.lat, pickupCoords.lng],
-          [deliveryCoords.lat, deliveryCoords.lng],
-        ],
-        {
-          color: mapTheme === 'night' ? '#34D399' : '#059669',
-          weight: 3.5,
-          dashArray: '6, 6',
-        }
-      ).addTo(group);
+    try {
+      syncRouteLayer(map, pickupCoords, deliveryCoords, isNight);
+    } catch {
+      // Se reintentará automáticamente en el evento style.load
     }
   }, [pickupCoords, deliveryCoords, onlineDrivers, mapTheme]);
 
@@ -275,7 +387,11 @@ export default function PickupMapPicker({
     };
     onChangePickup(coords);
     if (mapRef.current) {
-      mapRef.current.setView([coords.lat, coords.lng], 14);
+      mapRef.current.flyTo({
+        center: [coords.lng, coords.lat],
+        zoom: 15,
+        duration: 600,
+      });
     }
   };
 
@@ -299,7 +415,11 @@ export default function PickupMapPicker({
           onChangeDelivery(coords);
         }
         if (mapRef.current) {
-          mapRef.current.setView([coords.lat, coords.lng], 15);
+          mapRef.current.flyTo({
+            center: [coords.lng, coords.lat],
+            zoom: 15,
+            duration: 600,
+          });
         }
         setLocating(false);
       },
@@ -362,7 +482,9 @@ export default function PickupMapPicker({
             className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-extrabold bg-[#0F172A] hover:bg-slate-800 text-white cursor-pointer disabled:opacity-60 transition-colors"
             title="Centrar mapa y colocar pin en tu ubicación actual"
           >
-            <LocateFixed className={`w-3.5 h-3.5 ${locating ? 'animate-spin' : ''}`} />
+            <LocateFixed
+              className={`w-3.5 h-3.5 ${locating ? 'animate-spin' : ''}`}
+            />
             {locating ? 'Ubicando...' : 'Mi ubicación'}
           </button>
 
@@ -392,7 +514,9 @@ export default function PickupMapPicker({
 
           <button
             type="button"
-            onClick={() => setMapTheme((prev) => (prev === 'day' ? 'night' : 'day'))}
+            onClick={() =>
+              setMapTheme((prev) => (prev === 'day' ? 'night' : 'day'))
+            }
             className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-extrabold cursor-pointer transition-colors ${
               mapTheme === 'night'
                 ? 'bg-slate-900 hover:bg-slate-800 text-amber-300 border-2 border-slate-700'
@@ -422,7 +546,9 @@ export default function PickupMapPicker({
       <p className="text-xs font-semibold text-slate-700">
         Haz clic en el mapa para ubicar el{' '}
         <strong className="text-[#0F172A]">
-          {activePinMode === 'pickup' ? 'Pin de Recogida (R)' : 'Pin de Entrega (E)'}
+          {activePinMode === 'pickup'
+            ? 'Pin de Recogida (R)'
+            : 'Pin de Entrega (E)'}
         </strong>
         . Los puntos oscuros muestran repartidores conectados con GPS.
       </p>
@@ -440,14 +566,18 @@ export default function PickupMapPicker({
       )}
 
       <div
-        ref={containerRef}
-        className={`w-full h-56 sm:h-64 rounded-xl border-2 overflow-hidden ${
+        className={`relative w-full h-60 sm:h-72 rounded-xl border-2 overflow-hidden ${
           mapTheme === 'night'
-            ? 'border-slate-700 bg-slate-900'
-            : 'border-slate-300 bg-slate-200'
+            ? 'border-slate-700 bg-[#334155]'
+            : 'border-slate-300 bg-[#f8f4f0]'
         }`}
-        aria-label="Mapa interactivo de recogida y entrega"
-      />
+      >
+        <div
+          ref={containerRef}
+          className="w-full h-full"
+          aria-label="Mapa interactivo de recogida y entrega"
+        />
+      </div>
 
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-bold text-slate-800">
         <div className="flex flex-wrap items-center gap-3">

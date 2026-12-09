@@ -111,7 +111,7 @@ export async function GET(request: Request) {
   try {
     const url = `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${encodeURIComponent(
       String(lat)
-    )}&lng=${encodeURIComponent(
+    )}&lon=${encodeURIComponent(
       String(lng)
     )}&zoom=18&addressdetails=1&accept-language=es`;
 
