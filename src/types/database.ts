@@ -90,6 +90,13 @@ export interface CreateDriverInput {
   password?: string;
 }
 
+export interface CreateAdminInput {
+  full_name: string;
+  email: string;
+  password: string;
+  phone?: string | null;
+}
+
 export interface AcceptOrderResult {
   success: boolean;
   message: string;

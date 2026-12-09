@@ -1,5 +1,6 @@
 import type {
   AcceptOrderResult,
+  CreateAdminInput,
   CreateDriverInput,
   CreateOrderInput,
   DispatchAlert,
@@ -920,6 +921,88 @@ export async function createDriver(input: CreateDriverInput): Promise<Profile> {
   if (!response.ok || !payload.profile) {
     throw new Error(
       payload.error || 'No fue posible registrar el repartidor.'
+    );
+  }
+
+  notifyRealtimeSubscribers();
+  return normalizeProfileRow(payload.profile);
+}
+
+export async function getAdmins(): Promise<Profile[]> {
+  if (isDemoMode()) {
+    const state = readDemoState();
+    return state.profiles.filter((p) => p.role === 'admin');
+  }
+
+  const supabase = getSupabaseClient();
+  if (!supabase) return [];
+
+  const { data, error } = await supabase
+    .from('profiles')
+    .select('*')
+    .eq('role', 'admin')
+    .order('created_at', { ascending: true });
+
+  if (error || !data) return [];
+  return (data as Profile[]).map((p) => normalizeProfileRow(p));
+}
+
+export async function createAdminUser(input: CreateAdminInput): Promise<Profile> {
+  const cleanPhone = input.phone?.trim() || null;
+
+  if (isDemoMode()) {
+    const state = readDemoState();
+    const newAdmin: Profile = {
+      id: makeId('admin'),
+      full_name: input.full_name.trim(),
+      phone: cleanPhone,
+      role: 'admin',
+      vehicle_plate: null,
+      is_online: true,
+      last_lat: DEFAULT_CITY_CENTER.lat,
+      last_lng: DEFAULT_CITY_CENTER.lng,
+      last_location_at: new Date().toISOString(),
+      commission_rate: 0,
+      created_at: new Date().toISOString(),
+      email: input.email.trim().toLowerCase(),
+    };
+    state.profiles.push(newAdmin);
+    writeDemoState(state, true);
+    return newAdmin;
+  }
+
+  const supabase = getSupabaseClient();
+  if (!supabase) throw new Error('Cliente Supabase no disponible.');
+
+  const { data: sessionData } = await supabase.auth.getSession();
+  const accessToken = sessionData.session?.access_token;
+  if (!accessToken) {
+    throw new Error('Tu sesión expiró. Vuelve a iniciar sesión.');
+  }
+
+  const response = await fetch('/api/admin/drivers', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${accessToken}`,
+    },
+    body: JSON.stringify({
+      role: 'admin',
+      full_name: input.full_name.trim(),
+      email: input.email.trim().toLowerCase(),
+      password: input.password,
+      phone: cleanPhone,
+    }),
+  });
+
+  const payload = (await response.json().catch(() => ({}))) as {
+    profile?: Profile;
+    error?: string;
+  };
+
+  if (!response.ok || !payload.profile) {
+    throw new Error(
+      payload.error || 'No fue posible registrar el administrador.'
     );
   }
 

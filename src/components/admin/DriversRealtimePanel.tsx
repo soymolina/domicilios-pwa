@@ -179,18 +179,18 @@ export function DriversRealtimePanel({
   };
 
   return (
-    <section className="bg-white border-2 border-slate-300 rounded-2xl p-4 sm:p-5 shadow-xs space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b-2 border-slate-100 pb-3">
-        <div className="flex items-center gap-2.5">
-          <div className="w-9 h-9 rounded-xl bg-[#0F172A] text-white flex items-center justify-center shrink-0">
-            <Bike className="w-5 h-5 text-emerald-400" />
+    <section className="bg-white border-2 border-slate-300 rounded-2xl p-3.5 shadow-xs space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b-2 border-slate-100 pb-2.5">
+        <div className="flex items-center gap-2">
+          <div className="w-8 h-8 rounded-lg bg-[#0F172A] text-white flex items-center justify-center shrink-0">
+            <Bike className="w-4 h-4 text-emerald-400" />
           </div>
           <div>
-            <h2 className="text-base sm:text-lg font-extrabold text-[#0F172A]">
-              Repartidores en Tiempo Real
+            <h2 className="text-sm sm:text-base font-extrabold text-[#0F172A]">
+              Repartidores en Vivo
             </h2>
-            <p className="text-xs font-semibold text-slate-600">
-              Disponibilidad, GPS y % de comisión
+            <p className="text-[11px] font-semibold text-slate-600">
+              GPS y % de comisión
             </p>
           </div>
         </div>
@@ -407,7 +407,7 @@ export function DriversRealtimePanel({
       )}
 
       {/* Lista de Repartidores */}
-      <div className="space-y-2.5">
+      <div className="space-y-2.5 xl:max-h-[calc(100vh-195px)] xl:overflow-y-auto xl:pr-1">
         {sortedDrivers.map((driver) => {
           const state = classifyDriver(driver);
           const currentOrder = activeOrdersByDriver.get(driver.id);

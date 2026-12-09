@@ -60,12 +60,13 @@ export async function POST(request: Request) {
 
     if (callerErr || callerProfile?.role !== 'admin') {
       return NextResponse.json(
-        { error: 'Solo los administradores pueden registrar repartidores.' },
+        { error: 'Solo los administradores pueden registrar usuarios.' },
         { status: 403 }
       );
     }
 
     const body = (await request.json()) as {
+      role?: 'driver' | 'admin';
       full_name?: string;
       phone?: string | null;
       vehicle_plate?: string | null;
@@ -74,25 +75,39 @@ export async function POST(request: Request) {
       password?: string;
     };
 
+    const targetRole: 'driver' | 'admin' =
+      body.role === 'admin' ? 'admin' : 'driver';
+    const roleLabel =
+      targetRole === 'admin' ? 'administrador' : 'repartidor';
+
     const fullName = body.full_name?.trim() || '';
     const email = body.email?.trim().toLowerCase() || '';
     const password = body.password || '';
     const phone = body.phone?.trim() || null;
-    const vehiclePlate = body.vehicle_plate?.trim().toUpperCase() || null;
+    const vehiclePlate =
+      targetRole === 'admin'
+        ? null
+        : body.vehicle_plate?.trim().toUpperCase() || null;
     const rawRate = Number(body.commission_rate ?? 0.2);
     const commissionRate =
-      rawRate > 1 ? Math.min(1, Math.max(0, rawRate / 100)) : Math.min(1, Math.max(0, rawRate));
+      targetRole === 'admin'
+        ? 0
+        : rawRate > 1
+        ? Math.min(1, Math.max(0, rawRate / 100))
+        : Math.min(1, Math.max(0, rawRate));
 
     if (!fullName) {
       return NextResponse.json(
-        { error: 'Ingresa el nombre completo del repartidor.' },
+        { error: `Ingresa el nombre completo del ${roleLabel}.` },
         { status: 400 }
       );
     }
 
     if (!email || !email.includes('@')) {
       return NextResponse.json(
-        { error: 'Ingresa un correo electrónico válido para el repartidor.' },
+        {
+          error: `Ingresa un correo electrónico válido para el ${roleLabel}.`,
+        },
         { status: 400 }
       );
     }
@@ -112,7 +127,7 @@ export async function POST(request: Request) {
         user_metadata: {
           full_name: fullName,
           phone,
-          role: 'driver',
+          role: targetRole,
           vehicle_plate: vehiclePlate,
           commission_rate: commissionRate,
         },
@@ -136,7 +151,7 @@ export async function POST(request: Request) {
           id: createdAuth.user.id,
           full_name: fullName,
           phone,
-          role: 'driver',
+          role: targetRole,
           vehicle_plate: vehiclePlate,
           is_online: false,
           commission_rate: commissionRate,
@@ -169,7 +184,7 @@ export async function POST(request: Request) {
         error:
           err instanceof Error
             ? err.message
-            : 'Error inesperado al registrar el repartidor.',
+            : 'Error inesperado al registrar el usuario.',
       },
       { status: 500 }
     );

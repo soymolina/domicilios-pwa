@@ -156,20 +156,20 @@ export function OrdersLiveMonitor({
   };
 
   return (
-    <section className="bg-white border-2 border-slate-300 rounded-2xl p-4 sm:p-5 shadow-xs space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b-2 border-slate-100 pb-3">
+    <section className="bg-white border-2 border-slate-300 rounded-2xl p-3.5 shadow-xs space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b-2 border-slate-100 pb-2.5">
         <div>
-          <h2 className="text-base sm:text-lg font-extrabold text-[#0F172A]">
+          <h2 className="text-sm sm:text-base font-extrabold text-[#0F172A]">
             Monitor de Pedidos en Vivo
           </h2>
-          <p className="text-xs font-semibold text-slate-600">
-            Control de tiempos de espera (alerta roja a los 2 min), cercanía 25s y reasignación
+          <p className="text-[11px] font-semibold text-slate-600">
+            Espera (alerta roja a los 2 min), cercanía 25s y reasignación
           </p>
         </div>
 
         {overduePendingCount > 0 && (
-          <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#DC2626] text-white text-xs font-black animate-pulse">
-            <AlertTriangle className="w-4 h-4" />
+          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-[#DC2626] text-white text-xs font-black animate-pulse">
+            <AlertTriangle className="w-3.5 h-3.5" />
             {overduePendingCount}{' '}
             {overduePendingCount === 1
               ? 'pedido supera 2 min'
@@ -182,7 +182,7 @@ export function OrdersLiveMonitor({
       <div
         role="tablist"
         aria-label="Filtros del monitor de pedidos"
-        className="grid grid-cols-2 sm:grid-cols-4 gap-2"
+        className="grid grid-cols-2 sm:grid-cols-4 xl:grid-cols-2 2xl:grid-cols-4 gap-1.5"
       >
         <button
           type="button"
