@@ -84,9 +84,17 @@ export function buildGoogleMapsNavUrl(params: {
     typeof params.lng === 'number' &&
     Number.isFinite(params.lng);
 
+  const cleanAddress = params.address.trim();
+  const lowerAddress = cleanAddress.toLowerCase();
+  const addressQuery = lowerAddress.includes('valledupar')
+    ? lowerAddress.includes('colombia')
+      ? cleanAddress
+      : `${cleanAddress}, Colombia`
+    : `${cleanAddress}, Valledupar, Cesar, Colombia`;
+
   const destination = hasValidCoords
     ? `${params.lat},${params.lng}`
-    : encodeURIComponent(`${params.address.trim()}, Colombia`);
+    : encodeURIComponent(addressQuery);
 
   return `https://www.google.com/maps/dir/?api=1&destination=${destination}&travelmode=driving`;
 }

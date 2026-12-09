@@ -1,9 +1,9 @@
 import type { Order, Profile } from '@/types/database';
 
-/** Centro urbano por defecto: Bogotá (Chapinero Central) */
+/** Centro urbano por defecto: Valledupar, Cesar */
 export const DEFAULT_CITY_CENTER = {
-  lat: 4.6486,
-  lng: -74.0628,
+  lat: 10.4631,
+  lng: -73.2532,
 };
 
 function toRadians(deg: number): number {

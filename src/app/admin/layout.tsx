@@ -25,6 +25,8 @@ import {
 } from '@/lib/dataService';
 import { AdminsManagerModal } from '@/components/admin/AdminsManagerModal';
 
+const INACTIVITY_TIMEOUT_MS = 60 * 60 * 1000;
+
 export default function AdminLayout({
   children,
 }: {
@@ -65,6 +67,79 @@ export default function AdminLayout({
       unsubscribe();
     };
   }, []);
+
+  const activeProfileId = profile?.id ?? null;
+  const activeProfileRole = profile?.role ?? null;
+
+  useEffect(() => {
+    if (!activeProfileId || activeProfileRole !== 'admin') return;
+
+    let lastActivityAt = Date.now();
+    let timeoutId: number | null = null;
+    let loggedOut = false;
+
+    const clearTimer = () => {
+      if (timeoutId !== null) {
+        window.clearTimeout(timeoutId);
+        timeoutId = null;
+      }
+    };
+
+    const triggerLogout = () => {
+      if (loggedOut) return;
+      loggedOut = true;
+      clearTimer();
+      void signOutUser().finally(() => {
+        setProfile(null);
+        router.push('/login?reason=inactivity');
+      });
+    };
+
+    const scheduleTimer = () => {
+      clearTimer();
+      timeoutId = window.setTimeout(triggerLogout, INACTIVITY_TIMEOUT_MS);
+    };
+
+    const handleActivity = () => {
+      const now = Date.now();
+      if (now - lastActivityAt >= 5000) {
+        lastActivityAt = now;
+        scheduleTimer();
+      }
+    };
+
+    const handleVisibilityChange = () => {
+      if (
+        !document.hidden &&
+        Date.now() - lastActivityAt >= INACTIVITY_TIMEOUT_MS
+      ) {
+        triggerLogout();
+      }
+    };
+
+    const activityEvents: Array<keyof WindowEventMap> = [
+      'mousemove',
+      'mousedown',
+      'keydown',
+      'scroll',
+      'touchstart',
+      'click',
+    ];
+
+    activityEvents.forEach((evt) => {
+      window.addEventListener(evt, handleActivity, { passive: true });
+    });
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    scheduleTimer();
+
+    return () => {
+      clearTimer();
+      activityEvents.forEach((evt) => {
+        window.removeEventListener(evt, handleActivity);
+      });
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+    };
+  }, [activeProfileId, activeProfileRole, router]);
 
   const handleActivateAdminDemo = async () => {
     setActivatingDemo(true);

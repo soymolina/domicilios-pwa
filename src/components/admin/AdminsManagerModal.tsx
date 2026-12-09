@@ -3,14 +3,20 @@
 import React, { useEffect, useState } from 'react';
 import {
   AlertCircle,
+  Check,
   CheckCircle2,
+  Pencil,
   Phone,
   ShieldCheck,
   UserPlus,
   X,
 } from 'lucide-react';
 import type { Profile } from '@/types/database';
-import { createAdminUser, getAdmins } from '@/lib/dataService';
+import {
+  createAdminUser,
+  getAdmins,
+  updateProfileName,
+} from '@/lib/dataService';
 
 interface AdminsManagerModalProps {
   open: boolean;
@@ -28,6 +34,10 @@ export function AdminsManagerModal({ open, onClose }: AdminsManagerModalProps) {
   const [creating, setCreating] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
+
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editingName, setEditingName] = useState('');
+  const [savingNameId, setSavingNameId] = useState<string | null>(null);
 
   useEffect(() => {
     if (!open) return;
@@ -50,6 +60,38 @@ export function AdminsManagerModal({ open, onClose }: AdminsManagerModalProps) {
   }, [open]);
 
   if (!open) return null;
+
+  const handleStartEditName = (adm: Profile) => {
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    setEditingId(adm.id);
+    setEditingName(adm.full_name || '');
+  };
+
+  const handleSaveName = async (adm: Profile) => {
+    const trimmed = editingName.trim();
+    if (!trimmed) {
+      setErrorMsg('El nombre del administrador no puede estar vacío.');
+      return;
+    }
+    setErrorMsg(null);
+    setSavingNameId(adm.id);
+    try {
+      const updatedProfile = await updateProfileName(adm.id, trimmed);
+      setEditingId(null);
+      setSuccessMsg(`Nombre actualizado a ${updatedProfile.full_name}.`);
+      const updatedList = await getAdmins();
+      setAdmins(updatedList);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : 'No fue posible actualizar el nombre.'
+      );
+    } finally {
+      setSavingNameId(null);
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -276,28 +318,72 @@ export function AdminsManagerModal({ open, onClose }: AdminsManagerModalProps) {
               </div>
             ) : (
               <div className="space-y-2">
-                {admins.map((adm) => (
-                  <div
-                    key={adm.id}
-                    className="flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl border-2 border-slate-200 bg-white"
-                  >
-                    <div className="min-w-0">
-                      <p className="text-sm font-extrabold text-[#0F172A] truncate">
-                        {adm.full_name}
-                      </p>
-                      <p className="text-xs font-semibold text-slate-600 flex items-center gap-1 truncate">
-                        <Phone className="w-3 h-3 text-slate-500 shrink-0" />
-                        <span>{adm.phone || 'Sin teléfono'}</span>
-                        {adm.email && (
-                          <span className="text-slate-400">• {adm.email}</span>
+                {admins.map((adm) => {
+                  const isEditingThis = editingId === adm.id;
+                  return (
+                    <div
+                      key={adm.id}
+                      className="flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl border-2 border-slate-200 bg-white"
+                    >
+                      <div className="min-w-0 flex-1">
+                        {isEditingThis ? (
+                          <div className="flex items-center gap-1.5">
+                            <input
+                              type="text"
+                              value={editingName}
+                              onChange={(e) => setEditingName(e.target.value)}
+                              aria-label={`Editar nombre de ${adm.full_name}`}
+                              className="w-full px-2.5 py-1 rounded-lg border-2 border-[#059669] bg-white text-sm font-bold text-[#0F172A] focus:outline-none"
+                              autoFocus
+                            />
+                            <button
+                              type="button"
+                              disabled={savingNameId === adm.id}
+                              onClick={() => void handleSaveName(adm)}
+                              className="p-1.5 rounded-lg bg-[#059669] text-white cursor-pointer disabled:opacity-60 shrink-0"
+                              title="Guardar nombre"
+                            >
+                              <Check className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setEditingId(null)}
+                              className="p-1.5 rounded-lg bg-slate-100 text-slate-700 cursor-pointer shrink-0"
+                              title="Cancelar"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        ) : (
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <p className="text-sm font-extrabold text-[#0F172A] truncate">
+                              {adm.full_name}
+                            </p>
+                            <button
+                              type="button"
+                              onClick={() => handleStartEditName(adm)}
+                              className="p-1 rounded-md text-slate-500 hover:text-[#059669] hover:bg-emerald-50 cursor-pointer shrink-0"
+                              title="Editar nombre"
+                              aria-label={`Editar nombre de ${adm.full_name}`}
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
                         )}
-                      </p>
+                        <p className="text-xs font-semibold text-slate-600 flex items-center gap-1 truncate mt-0.5">
+                          <Phone className="w-3 h-3 text-slate-500 shrink-0" />
+                          <span>{adm.phone || 'Sin teléfono'}</span>
+                          {adm.email && (
+                            <span className="text-slate-400">• {adm.email}</span>
+                          )}
+                        </p>
+                      </div>
+                      <span className="px-2.5 py-0.5 rounded-full text-[11px] font-extrabold bg-emerald-100 text-[#065F46] border border-emerald-300 shrink-0">
+                        Admin
+                      </span>
                     </div>
-                    <span className="px-2.5 py-0.5 rounded-full text-[11px] font-extrabold bg-emerald-100 text-[#065F46] border border-emerald-300 shrink-0">
-                      Admin
-                    </span>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>

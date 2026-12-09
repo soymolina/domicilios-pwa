@@ -8,13 +8,19 @@ import {
   CheckCircle2,
   MapPin,
   MessageCircle,
+  Pencil,
   Percent,
   Phone,
   UserPlus,
   X,
 } from 'lucide-react';
 import type { Order, Profile } from '@/types/database';
-import { createDriver, isDemoMode, updateDriverCommission } from '@/lib/dataService';
+import {
+  createDriver,
+  isDemoMode,
+  updateDriverCommission,
+  updateProfileName,
+} from '@/lib/dataService';
 import { buildWhatsAppUrl, formatColombiaTime } from '@/lib/format';
 
 interface DriversRealtimePanelProps {
@@ -49,6 +55,10 @@ export function DriversRealtimePanel({
   const [savingCommissionId, setSavingCommissionId] = useState<string | null>(
     null
   );
+
+  const [editingNameId, setEditingNameId] = useState<string | null>(null);
+  const [editingNameValue, setEditingNameValue] = useState<string>('');
+  const [savingNameId, setSavingNameId] = useState<string | null>(null);
 
   // Mapa driver_id -> pedido activo (accepted / picked_up)
   const activeOrdersByDriver = new Map<string, Order>();
@@ -175,6 +185,36 @@ export function DriversRealtimePanel({
       );
     } finally {
       setSavingCommissionId(null);
+    }
+  };
+
+  const handleStartEditName = (driver: Profile) => {
+    setErrorMsg(null);
+    setEditingNameId(driver.id);
+    setEditingNameValue(driver.full_name || '');
+  };
+
+  const handleSaveName = async (driver: Profile) => {
+    const trimmed = editingNameValue.trim();
+    if (!trimmed) {
+      setErrorMsg('El nombre del repartidor no puede estar vacío.');
+      return;
+    }
+    setErrorMsg(null);
+    setSavingNameId(driver.id);
+    try {
+      const updated = await updateProfileName(driver.id, trimmed);
+      setEditingNameId(null);
+      showToast(`Nombre actualizado a ${updated.full_name}.`);
+      onChanged?.();
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : 'No fue posible actualizar el nombre.'
+      );
+    } finally {
+      setSavingNameId(null);
     }
   };
 
@@ -413,6 +453,7 @@ export function DriversRealtimePanel({
           const currentOrder = activeOrdersByDriver.get(driver.id);
           const pct = Math.round(driver.commission_rate * 100);
           const isEditing = editingCommissionId === driver.id;
+          const isEditingName = editingNameId === driver.id;
 
           return (
             <div
@@ -426,17 +467,56 @@ export function DriversRealtimePanel({
               }`}
             >
               <div className="flex flex-wrap items-start justify-between gap-2">
-                <div className="space-y-1">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="font-extrabold text-sm text-[#0F172A]">
-                      {driver.full_name}
-                    </span>
-                    {driver.vehicle_plate && (
-                      <span className="px-2 py-0.5 rounded-md bg-amber-100 border border-amber-400 text-[#0F172A] font-mono font-black text-xs">
-                        {driver.vehicle_plate}
+                <div className="space-y-1 min-w-0 flex-1">
+                  {isEditingName ? (
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="text"
+                        value={editingNameValue}
+                        onChange={(e) => setEditingNameValue(e.target.value)}
+                        aria-label={`Editar nombre de ${driver.full_name}`}
+                        className="w-full max-w-[200px] px-2.5 py-1 rounded-lg border-2 border-[#059669] bg-white text-sm font-bold text-[#0F172A] focus:outline-none"
+                        autoFocus
+                      />
+                      <button
+                        type="button"
+                        disabled={savingNameId === driver.id}
+                        onClick={() => void handleSaveName(driver)}
+                        className="p-1.5 rounded-lg bg-[#059669] text-white cursor-pointer disabled:opacity-60 shrink-0"
+                        title="Guardar nombre"
+                      >
+                        <Check className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setEditingNameId(null)}
+                        className="p-1.5 rounded-lg bg-slate-100 text-slate-700 cursor-pointer shrink-0"
+                        title="Cancelar"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="font-extrabold text-sm text-[#0F172A]">
+                        {driver.full_name}
                       </span>
-                    )}
-                  </div>
+                      <button
+                        type="button"
+                        onClick={() => handleStartEditName(driver)}
+                        className="p-1 rounded-md text-slate-500 hover:text-[#059669] hover:bg-emerald-50 cursor-pointer shrink-0"
+                        title="Editar nombre"
+                        aria-label={`Editar nombre de ${driver.full_name}`}
+                      >
+                        <Pencil className="w-3.5 h-3.5" />
+                      </button>
+                      {driver.vehicle_plate && (
+                        <span className="px-2 py-0.5 rounded-md bg-amber-100 border border-amber-400 text-[#0F172A] font-mono font-black text-xs">
+                          {driver.vehicle_plate}
+                        </span>
+                      )}
+                    </div>
+                  )}
 
                   <div>
                     {state === 'available' && (

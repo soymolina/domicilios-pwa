@@ -35,6 +35,7 @@ export default function LoginPage() {
   const [loadingAction, setLoadingAction] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [statusToast, setStatusToast] = useState<string | null>(null);
+  const [inactivityNotice, setInactivityNotice] = useState(false);
 
   const refreshData = async () => {
     const [profile, driverList] = await Promise.all([
@@ -52,6 +53,14 @@ export default function LoginPage() {
         if (!active) return;
         setCurrentUser(profile);
         setDrivers(driverList);
+        if (
+          typeof window !== 'undefined' &&
+          !profile &&
+          new URLSearchParams(window.location.search).get('reason') ===
+            'inactivity'
+        ) {
+          setInactivityNotice(true);
+        }
       }
     );
     const unsubscribe = subscribeRealtime(() => {
@@ -188,6 +197,18 @@ export default function LoginPage() {
         )}
 
         {/* Mensajes de estado o error */}
+        {inactivityNotice && !currentUser && (
+          <div
+            role="status"
+            className="bg-amber-50 border-2 border-[#D97706] text-[#92400E] rounded-2xl p-4 flex items-start gap-3 font-bold text-sm"
+          >
+            <AlertCircle className="w-5 h-5 text-[#D97706] shrink-0 mt-0.5" />
+            <span>
+              Tu sesión se cerró automáticamente tras 60 minutos de inactividad.
+            </span>
+          </div>
+        )}
+
         {errorMsg && (
           <div
             role="alert"

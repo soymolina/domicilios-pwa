@@ -1010,6 +1010,42 @@ export async function createAdminUser(input: CreateAdminInput): Promise<Profile>
   return normalizeProfileRow(payload.profile);
 }
 
+export async function updateProfileName(
+  profileId: string,
+  fullName: string
+): Promise<Profile> {
+  const trimmed = fullName.trim();
+  if (!trimmed) {
+    throw new Error('El nombre no puede estar vacío.');
+  }
+
+  if (isDemoMode()) {
+    const state = readDemoState();
+    const target = state.profiles.find((p) => p.id === profileId);
+    if (!target) throw new Error('Usuario no encontrado.');
+    target.full_name = trimmed;
+    writeDemoState(state, true);
+    return { ...target };
+  }
+
+  const supabase = getSupabaseClient();
+  if (!supabase) throw new Error('Cliente Supabase no disponible.');
+
+  const { data, error } = await supabase
+    .from('profiles')
+    .update({ full_name: trimmed })
+    .eq('id', profileId)
+    .select('*')
+    .single();
+
+  if (error || !data) {
+    throw new Error(error?.message || 'No fue posible actualizar el nombre.');
+  }
+
+  notifyRealtimeSubscribers();
+  return normalizeProfileRow(data as Profile);
+}
+
 export async function updateDriverCommission(
   driverId: string,
   commissionRate: number

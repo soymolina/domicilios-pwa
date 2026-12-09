@@ -1,8 +1,14 @@
 'use client';
 
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import L from 'leaflet';
-import { Crosshair, MapPin, Navigation, RotateCcw } from 'lucide-react';
+import {
+  Crosshair,
+  LocateFixed,
+  MapPin,
+  Navigation,
+  RotateCcw,
+} from 'lucide-react';
 import type { Profile } from '@/types/database';
 import { DEFAULT_CITY_CENTER, haversineDistanceKm } from '@/lib/geo';
 
@@ -79,6 +85,8 @@ export default function PickupMapPicker({
   const activeModeRef = useRef<'pickup' | 'delivery'>(activePinMode);
   const onChangePickupRef = useRef(onChangePickup);
   const onChangeDeliveryRef = useRef(onChangeDelivery);
+  const [locating, setLocating] = useState(false);
+  const [geoError, setGeoError] = useState<string | null>(null);
 
   useEffect(() => {
     activeModeRef.current = activePinMode;
@@ -203,6 +211,7 @@ export default function PickupMapPicker({
   }, [pickupCoords, deliveryCoords, onlineDrivers]);
 
   const handleSetCenterQuickPin = () => {
+    setGeoError(null);
     const coords = {
       lat: DEFAULT_CITY_CENTER.lat,
       lng: DEFAULT_CITY_CENTER.lng,
@@ -211,6 +220,40 @@ export default function PickupMapPicker({
     if (mapRef.current) {
       mapRef.current.setView([coords.lat, coords.lng], 14);
     }
+  };
+
+  const handleUseMyLocation = () => {
+    setGeoError(null);
+    if (typeof navigator === 'undefined' || !navigator.geolocation) {
+      setGeoError('Tu navegador no soporta geolocalización.');
+      return;
+    }
+
+    setLocating(true);
+    navigator.geolocation.getCurrentPosition(
+      (position) => {
+        const coords = {
+          lat: Math.round(position.coords.latitude * 100000) / 100000,
+          lng: Math.round(position.coords.longitude * 100000) / 100000,
+        };
+        if (activeModeRef.current === 'pickup') {
+          onChangePickup(coords);
+        } else {
+          onChangeDelivery(coords);
+        }
+        if (mapRef.current) {
+          mapRef.current.setView([coords.lat, coords.lng], 15);
+        }
+        setLocating(false);
+      },
+      () => {
+        setLocating(false);
+        setGeoError(
+          'No se pudo obtener tu GPS. Verifica los permisos de ubicación del navegador o marca el pin manualmente.'
+        );
+      },
+      { enableHighAccuracy: true, timeout: 8000 }
+    );
   };
 
   const distanceKm =
@@ -257,11 +300,22 @@ export default function PickupMapPicker({
         <div className="flex flex-wrap items-center gap-1.5">
           <button
             type="button"
+            onClick={handleUseMyLocation}
+            disabled={locating}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-extrabold bg-[#0F172A] hover:bg-slate-800 text-white cursor-pointer disabled:opacity-60 transition-colors"
+            title="Centrar mapa y colocar pin en tu ubicación actual"
+          >
+            <LocateFixed className={`w-3.5 h-3.5 ${locating ? 'animate-spin' : ''}`} />
+            {locating ? 'Ubicando...' : 'Mi ubicación'}
+          </button>
+
+          <button
+            type="button"
             onClick={handleSetCenterQuickPin}
             className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-extrabold bg-emerald-50 hover:bg-emerald-100 text-[#065F46] border-2 border-emerald-400 cursor-pointer transition-colors"
           >
             <Crosshair className="w-3.5 h-3.5" />
-            Fijar ubicación central
+            Centro Valledupar
           </button>
 
           {(pickupCoords || deliveryCoords) && (
@@ -289,9 +343,15 @@ export default function PickupMapPicker({
         . Los puntos oscuros muestran repartidores conectados con GPS.
       </p>
 
+      {geoError && (
+        <div className="rounded-xl bg-red-50 border-2 border-[#DC2626] px-3 py-2 text-xs font-bold text-[#991B1B]">
+          {geoError}
+        </div>
+      )}
+
       {requiredPickup && !pickupCoords && (
         <div className="rounded-xl bg-amber-50 border-2 border-amber-400 px-3 py-2 text-xs font-extrabold text-[#92400E]">
-          Modo &ldquo;El más cercano&rdquo; requiere Pin de Recogida (R): haz clic en el mapa o pulsa &ldquo;Fijar ubicación central&rdquo;.
+          Modo &ldquo;El más cercano&rdquo; requiere Pin de Recogida (R): haz clic en el mapa o pulsa &ldquo;Centro Valledupar&rdquo;.
         </div>
       )}
 
