@@ -138,7 +138,7 @@ export default function AdminCentralPage() {
   ).length;
 
   return (
-    <div className="space-y-2.5">
+    <div className="flex-1 flex flex-col gap-2.5">
       {/* Banner de Alertas de Despacho en Tiempo Real */}
       {alerts.length > 0 && (
         <section
@@ -188,7 +188,7 @@ export default function AdminCentralPage() {
       )}
 
       {/* Franja compacta de Resumen Rápido en Vivo */}
-      <section className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
+      <section className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 shrink-0">
         <div
           className={`rounded-xl border-2 px-3 py-2 bg-white flex items-center justify-between gap-2 ${
             overdueCount > 0 ? 'border-[#DC2626] bg-red-50/50' : 'border-slate-200'
@@ -268,13 +268,13 @@ export default function AdminCentralPage() {
         </Link>
       </section>
 
-      {/* Grid Principal 3 Columnas Full-Width */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-start">
-        <div className="lg:col-span-6 xl:col-span-5">
+      {/* Grid Principal 3 Columnas Full-Width & Full-Height */}
+      <div className="flex-1 grid grid-cols-1 lg:grid-cols-12 gap-3 items-stretch xl:min-h-[calc(100vh-134px)]">
+        <div className="lg:col-span-6 xl:col-span-5 flex flex-col xl:h-[calc(100vh-134px)]">
           <NewOrderForm drivers={drivers} onOrderCreated={() => void loadAll()} />
         </div>
 
-        <div className="lg:col-span-6 xl:col-span-4">
+        <div className="lg:col-span-6 xl:col-span-4 flex flex-col xl:h-[calc(100vh-134px)]">
           <OrdersLiveMonitor
             orders={orders}
             drivers={drivers}
@@ -284,7 +284,7 @@ export default function AdminCentralPage() {
           />
         </div>
 
-        <div className="lg:col-span-12 xl:col-span-3">
+        <div className="lg:col-span-12 xl:col-span-3 flex flex-col xl:h-[calc(100vh-134px)]">
           <DriversRealtimePanel
             drivers={drivers}
             orders={orders}

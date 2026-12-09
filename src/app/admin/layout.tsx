@@ -359,7 +359,7 @@ export default function AdminLayout({
         </div>
       </header>
 
-      <main className="flex-1 w-full max-w-[1920px] mx-auto px-3 sm:px-5 py-2.5 sm:py-3">
+      <main className="flex-1 flex flex-col w-full max-w-[1920px] mx-auto px-3 sm:px-5 py-2.5 sm:py-3">
         {children}
       </main>
 

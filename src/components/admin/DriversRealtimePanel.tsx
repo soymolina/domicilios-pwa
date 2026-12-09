@@ -219,8 +219,8 @@ export function DriversRealtimePanel({
   };
 
   return (
-    <section className="bg-white border-2 border-slate-300 rounded-2xl p-3.5 shadow-xs space-y-3">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b-2 border-slate-100 pb-2.5">
+    <section className="bg-white border-2 border-slate-300 rounded-2xl p-4 shadow-xs flex flex-col h-full gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b-2 border-slate-100 pb-2.5 shrink-0">
         <div className="flex items-center gap-2">
           <div className="w-8 h-8 rounded-lg bg-[#0F172A] text-white flex items-center justify-center shrink-0">
             <Bike className="w-4 h-4 text-emerald-400" />
@@ -258,7 +258,7 @@ export function DriversRealtimePanel({
       </div>
 
       {/* Resumen de estados */}
-      <div className="grid grid-cols-3 gap-2 text-center">
+      <div className="grid grid-cols-3 gap-2 text-center shrink-0">
         <div className="rounded-xl bg-emerald-50 border-2 border-emerald-300 p-2">
           <div className="text-lg font-black text-[#059669]">
             {availableCount}
@@ -447,8 +447,18 @@ export function DriversRealtimePanel({
       )}
 
       {/* Lista de Repartidores */}
-      <div className="space-y-2.5 xl:max-h-[calc(100vh-195px)] xl:overflow-y-auto xl:pr-1">
-        {sortedDrivers.map((driver) => {
+      {sortedDrivers.length === 0 && !showRegisterForm ? (
+        <div className="flex-1 flex flex-col items-center justify-center rounded-2xl border-2 border-dashed border-slate-300 bg-slate-50 p-6 text-center space-y-1.5">
+          <p className="text-sm font-extrabold text-slate-800">
+            Sin repartidores registrados
+          </p>
+          <p className="text-xs font-semibold text-slate-600">
+            Pulsa Nuevo Repartidor para crear el primero.
+          </p>
+        </div>
+      ) : (
+        <div className="flex-1 overflow-y-auto space-y-2.5 pr-1">
+          {sortedDrivers.map((driver) => {
           const state = classifyDriver(driver);
           const currentOrder = activeOrdersByDriver.get(driver.id);
           const pct = Math.round(driver.commission_rate * 100);
@@ -624,7 +634,8 @@ export function DriversRealtimePanel({
             </div>
           );
         })}
-      </div>
+        </div>
+      )}
     </section>
   );
 }

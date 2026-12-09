@@ -156,8 +156,8 @@ export function OrdersLiveMonitor({
   };
 
   return (
-    <section className="bg-white border-2 border-slate-300 rounded-2xl p-3.5 shadow-xs space-y-3">
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b-2 border-slate-100 pb-2.5">
+    <section className="bg-white border-2 border-slate-300 rounded-2xl p-4 shadow-xs flex flex-col h-full gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b-2 border-slate-100 pb-2.5 shrink-0">
         <div>
           <h2 className="text-sm sm:text-base font-extrabold text-[#0F172A]">
             Monitor de Pedidos en Vivo
@@ -182,14 +182,14 @@ export function OrdersLiveMonitor({
       <div
         role="tablist"
         aria-label="Filtros del monitor de pedidos"
-        className="grid grid-cols-2 sm:grid-cols-4 xl:grid-cols-2 2xl:grid-cols-4 gap-1.5"
+        className="grid grid-cols-2 sm:grid-cols-4 xl:grid-cols-2 2xl:grid-cols-4 gap-1.5 shrink-0"
       >
         <button
           type="button"
           role="tab"
           aria-selected={activeTab === 'pending'}
           onClick={() => setActiveTab('pending')}
-          className={`flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl border-2 text-xs font-extrabold cursor-pointer transition-colors ${
+          className={`flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl border-2 text-xs font-extrabold cursor-pointer transition-colors ${
             activeTab === 'pending'
               ? overduePendingCount > 0
                 ? 'bg-[#DC2626] text-white border-[#DC2626]'
@@ -218,7 +218,7 @@ export function OrdersLiveMonitor({
           role="tab"
           aria-selected={activeTab === 'active'}
           onClick={() => setActiveTab('active')}
-          className={`flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl border-2 text-xs font-extrabold cursor-pointer transition-colors ${
+          className={`flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl border-2 text-xs font-extrabold cursor-pointer transition-colors ${
             activeTab === 'active'
               ? 'bg-[#0F172A] text-white border-[#0F172A]'
               : 'bg-slate-50 text-slate-800 border-slate-300 hover:bg-slate-100'
@@ -241,13 +241,13 @@ export function OrdersLiveMonitor({
           role="tab"
           aria-selected={activeTab === 'delivered_today'}
           onClick={() => setActiveTab('delivered_today')}
-          className={`flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl border-2 text-xs font-extrabold cursor-pointer transition-colors ${
+          className={`flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl border-2 text-xs font-extrabold cursor-pointer transition-colors ${
             activeTab === 'delivered_today'
               ? 'bg-[#0F172A] text-white border-[#0F172A]'
               : 'bg-slate-50 text-slate-800 border-slate-300 hover:bg-slate-100'
           }`}
         >
-          <span className="truncate">Entregados hoy</span>
+          <span className="truncate">Entregados</span>
           <span
             className={`px-2 py-0.5 rounded-full text-xs font-black ${
               activeTab === 'delivered_today'
@@ -264,7 +264,7 @@ export function OrdersLiveMonitor({
           role="tab"
           aria-selected={activeTab === 'cancelled'}
           onClick={() => setActiveTab('cancelled')}
-          className={`flex items-center justify-between gap-2 px-3 py-2.5 rounded-xl border-2 text-xs font-extrabold cursor-pointer transition-colors ${
+          className={`flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl border-2 text-xs font-extrabold cursor-pointer transition-colors ${
             activeTab === 'cancelled'
               ? 'bg-[#0F172A] text-white border-[#0F172A]'
               : 'bg-slate-50 text-slate-800 border-slate-300 hover:bg-slate-100'
@@ -286,7 +286,7 @@ export function OrdersLiveMonitor({
       {actionFeedback && (
         <div
           role="status"
-          className="rounded-xl bg-emerald-50 border-2 border-[#059669] px-3.5 py-2.5 text-xs font-extrabold text-[#065F46] flex items-center gap-2"
+          className="rounded-xl bg-emerald-50 border-2 border-[#059669] px-3.5 py-2.5 text-xs font-extrabold text-[#065F46] flex items-center gap-2 shrink-0"
         >
           <CheckCircle2 className="w-4 h-4 text-[#059669] shrink-0" />
           <span>{actionFeedback}</span>
@@ -295,7 +295,7 @@ export function OrdersLiveMonitor({
 
       {/* Lista de tarjetas */}
       {displayedOrders.length === 0 ? (
-        <div className="rounded-2xl border-2 border-dashed border-slate-300 bg-slate-50 p-8 text-center space-y-1.5">
+        <div className="flex-1 flex flex-col items-center justify-center rounded-2xl border-2 border-dashed border-slate-300 bg-slate-50 p-8 text-center space-y-1.5">
           <p className="text-sm font-extrabold text-slate-800">
             No hay pedidos en esta categoría
           </p>
@@ -310,7 +310,7 @@ export function OrdersLiveMonitor({
           </p>
         </div>
       ) : (
-        <div className="space-y-3">
+        <div className="flex-1 overflow-y-auto space-y-2.5 pr-1">
           {displayedOrders.map((order) => {
             const elapsedSeconds = Math.max(
               0,
