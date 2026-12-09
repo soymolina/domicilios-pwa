@@ -220,133 +220,145 @@ export default function LoginPage() {
           </div>
         )}
 
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-          {/* Columna Izquierda (7 cols): Modo Demo Rápido */}
-          <section className="lg:col-span-7 bg-white border-2 border-slate-300 rounded-2xl p-5 sm:p-6 shadow-sm space-y-5">
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b-2 border-slate-100 pb-4">
-              <div>
-                <span className="inline-block text-xs font-extrabold uppercase tracking-wider text-[#059669] bg-emerald-50 border border-emerald-200 px-2.5 py-1 rounded-lg mb-1.5">
-                  Acceso Instantáneo • Prueba Multi-Pestaña
-                </span>
-                <h2 className="text-xl font-extrabold text-[#0F172A]">
-                  Modo Demo Rápido en Tiempo Real
-                </h2>
-              </div>
-
-              <button
-                type="button"
-                onClick={handleResetDemo}
-                disabled={loadingAction !== null}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border-2 border-slate-300 bg-slate-50 hover:bg-slate-100 text-slate-800 text-xs font-bold cursor-pointer disabled:opacity-50 transition-colors"
-              >
-                <RefreshCw
-                  className={`w-3.5 h-3.5 ${
-                    loadingAction === 'reset-demo' ? 'animate-spin' : ''
-                  }`}
-                />
-                Restablecer datos demo
-              </button>
-            </div>
-
-            {/* 1. Acceso Administrador Central */}
-            <div className="space-y-2.5">
-              <p className="text-xs font-extrabold uppercase tracking-wider text-slate-600">
-                1. Operador de Central / Despacho y Cuadre de Caja
-              </p>
-              <button
-                type="button"
-                onClick={handleEnterAdminDemo}
-                disabled={loadingAction !== null}
-                className="w-full flex items-center justify-between gap-4 p-4 sm:p-5 rounded-2xl bg-[#0F172A] hover:bg-slate-800 text-white font-extrabold text-left shadow-sm cursor-pointer disabled:opacity-60 transition-colors"
-              >
-                <div className="flex items-center gap-3.5">
-                  <div className="w-12 h-12 rounded-xl bg-[#059669] text-white flex items-center justify-center shrink-0">
-                    <Building2 className="w-6 h-6" />
-                  </div>
-                  <div>
-                    <div className="text-base sm:text-lg font-extrabold">
-                      Entrar como Administrador Central
-                    </div>
-                    <div className="text-xs sm:text-sm text-slate-300 font-medium">
-                      Publicar pedidos, mapa Leaflet, monitor 2 min y cuadre diario (/admin)
-                    </div>
-                  </div>
+        <div
+          className={
+            demoActive
+              ? 'grid grid-cols-1 lg:grid-cols-12 gap-6 items-start'
+              : 'max-w-md mx-auto w-full'
+          }
+        >
+          {/* Columna Izquierda (7 cols): Modo Demo Rápido (solo cuando no hay Supabase configurado) */}
+          {demoActive && (
+            <section className="lg:col-span-7 bg-white border-2 border-slate-300 rounded-2xl p-5 sm:p-6 shadow-sm space-y-5">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b-2 border-slate-100 pb-4">
+                <div>
+                  <span className="inline-block text-xs font-extrabold uppercase tracking-wider text-[#059669] bg-emerald-50 border border-emerald-200 px-2.5 py-1 rounded-lg mb-1.5">
+                    Acceso Instantáneo • Prueba Multi-Pestaña
+                  </span>
+                  <h2 className="text-xl font-extrabold text-[#0F172A]">
+                    Modo Demo Rápido en Tiempo Real
+                  </h2>
                 </div>
-                <ArrowRight className="w-6 h-6 text-emerald-400 shrink-0" />
-              </button>
-            </div>
 
-            {/* 2. Selector de Repartidores Demo */}
-            <div className="space-y-3 pt-1">
-              <p className="text-xs font-extrabold uppercase tracking-wider text-slate-600">
-                2. App Móvil del Repartidor (elige un domiciliario)
-              </p>
-
-              <div className="space-y-2.5">
-                {drivers.map((driver) => (
-                  <div
-                    key={driver.id}
-                    className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 rounded-2xl border-2 border-slate-200 hover:border-[#059669] bg-[#F8FAFC] transition-colors"
-                  >
-                    <div className="space-y-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-extrabold text-base text-[#0F172A]">
-                          {driver.full_name}
-                        </span>
-                        {driver.vehicle_plate && (
-                          <span className="px-2 py-0.5 rounded-md bg-amber-100 border border-amber-400 text-[#0F172A] font-mono font-extrabold text-xs">
-                            {driver.vehicle_plate}
-                          </span>
-                        )}
-                        <span
-                          className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold ${
-                            driver.is_online
-                              ? 'bg-emerald-100 text-[#065F46] border border-emerald-400'
-                              : 'bg-slate-200 text-slate-700 border border-slate-300'
-                          }`}
-                        >
-                          <span
-                            className={`w-2 h-2 rounded-full ${
-                              driver.is_online ? 'bg-[#059669]' : 'bg-slate-500'
-                            }`}
-                          />
-                          {driver.is_online ? 'Conectado' : 'Desconectado'}
-                        </span>
-                      </div>
-                      <p className="text-xs font-semibold text-slate-600">
-                        Tel: {driver.phone || 'Sin teléfono'} • Comisión central:{' '}
-                        {Math.round(driver.commission_rate * 100)}%
-                      </p>
-                    </div>
-
-                    <button
-                      type="button"
-                      onClick={() => handleEnterDriverDemo(driver.id)}
-                      disabled={loadingAction !== null}
-                      className="inline-flex items-center justify-center gap-2 px-4 py-3 rounded-xl bg-[#059669] hover:bg-[#047857] text-white font-extrabold text-sm shrink-0 cursor-pointer disabled:opacity-60 transition-colors"
-                    >
-                      <Bike className="w-4 h-4" />
-                      {loadingAction === `driver-${driver.id}`
-                        ? 'Abriendo...'
-                        : 'Abrir App Repartidor'}
-                    </button>
-                  </div>
-                ))}
+                <button
+                  type="button"
+                  onClick={handleResetDemo}
+                  disabled={loadingAction !== null}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border-2 border-slate-300 bg-slate-50 hover:bg-slate-100 text-slate-800 text-xs font-bold cursor-pointer disabled:opacity-50 transition-colors"
+                >
+                  <RefreshCw
+                    className={`w-3.5 h-3.5 ${
+                      loadingAction === 'reset-demo' ? 'animate-spin' : ''
+                    }`}
+                  />
+                  Restablecer datos demo
+                </button>
               </div>
-            </div>
 
-            <div className="rounded-xl bg-amber-50 border-2 border-amber-300 p-3.5 text-xs sm:text-sm text-slate-900 font-medium">
-              <strong className="font-extrabold text-[#B45309]">
-                Consejo de prueba en vivo:
-              </strong>{' '}
-              Abre <strong>/admin</strong> en una pestaña y <strong>/driver</strong> en otra
-              pestaña. Cada pestaña conserva su propio usuario y sincroniza pedidos,
-              ofertas de 25 segundos y estados al instante.
-            </div>
-          </section>
+              {/* 1. Acceso Administrador Central */}
+              <div className="space-y-2.5">
+                <p className="text-xs font-extrabold uppercase tracking-wider text-slate-600">
+                  1. Operador de Central / Despacho y Cuadre de Caja
+                </p>
+                <button
+                  type="button"
+                  onClick={handleEnterAdminDemo}
+                  disabled={loadingAction !== null}
+                  className="w-full flex items-center justify-between gap-4 p-4 sm:p-5 rounded-2xl bg-[#0F172A] hover:bg-slate-800 text-white font-extrabold text-left shadow-sm cursor-pointer disabled:opacity-60 transition-colors"
+                >
+                  <div className="flex items-center gap-3.5">
+                    <div className="w-12 h-12 rounded-xl bg-[#059669] text-white flex items-center justify-center shrink-0">
+                      <Building2 className="w-6 h-6" />
+                    </div>
+                    <div>
+                      <div className="text-base sm:text-lg font-extrabold">
+                        Entrar como Administrador Central
+                      </div>
+                      <div className="text-xs sm:text-sm text-slate-300 font-medium">
+                        Publicar pedidos, mapa Leaflet, monitor 2 min y cuadre diario (/admin)
+                      </div>
+                    </div>
+                  </div>
+                  <ArrowRight className="w-6 h-6 text-emerald-400 shrink-0" />
+                </button>
+              </div>
 
-          {/* Columna Derecha (5 cols): Formulario Email / Contraseña Supabase */}
-          <section className="lg:col-span-5 bg-white border-2 border-slate-200 rounded-2xl p-5 sm:p-6 shadow-sm space-y-5">
+              {/* 2. Selector de Repartidores Demo */}
+              <div className="space-y-3 pt-1">
+                <p className="text-xs font-extrabold uppercase tracking-wider text-slate-600">
+                  2. App Móvil del Repartidor (elige un domiciliario)
+                </p>
+
+                <div className="space-y-2.5">
+                  {drivers.map((driver) => (
+                    <div
+                      key={driver.id}
+                      className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 rounded-2xl border-2 border-slate-200 hover:border-[#059669] bg-[#F8FAFC] transition-colors"
+                    >
+                      <div className="space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-extrabold text-base text-[#0F172A]">
+                            {driver.full_name}
+                          </span>
+                          {driver.vehicle_plate && (
+                            <span className="px-2 py-0.5 rounded-md bg-amber-100 border border-amber-400 text-[#0F172A] font-mono font-extrabold text-xs">
+                              {driver.vehicle_plate}
+                            </span>
+                          )}
+                          <span
+                            className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-xs font-bold ${
+                              driver.is_online
+                                ? 'bg-emerald-100 text-[#065F46] border border-emerald-400'
+                                : 'bg-slate-200 text-slate-700 border border-slate-300'
+                            }`}
+                          >
+                            <span
+                              className={`w-2 h-2 rounded-full ${
+                                driver.is_online ? 'bg-[#059669]' : 'bg-slate-500'
+                              }`}
+                            />
+                            {driver.is_online ? 'Conectado' : 'Desconectado'}
+                          </span>
+                        </div>
+                        <p className="text-xs font-semibold text-slate-600">
+                          Tel: {driver.phone || 'Sin teléfono'} • Comisión central:{' '}
+                          {Math.round(driver.commission_rate * 100)}%
+                        </p>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={() => handleEnterDriverDemo(driver.id)}
+                        disabled={loadingAction !== null}
+                        className="inline-flex items-center justify-center gap-2 px-4 py-3 rounded-xl bg-[#059669] hover:bg-[#047857] text-white font-extrabold text-sm shrink-0 cursor-pointer disabled:opacity-60 transition-colors"
+                      >
+                        <Bike className="w-4 h-4" />
+                        {loadingAction === `driver-${driver.id}`
+                          ? 'Abriendo...'
+                          : 'Abrir App Repartidor'}
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              <div className="rounded-xl bg-amber-50 border-2 border-amber-300 p-3.5 text-xs sm:text-sm text-slate-900 font-medium">
+                <strong className="font-extrabold text-[#B45309]">
+                  Consejo de prueba en vivo:
+                </strong>{' '}
+                Abre <strong>/admin</strong> en una pestaña y <strong>/driver</strong> en otra
+                pestaña. Cada pestaña conserva su propio usuario y sincroniza pedidos,
+                ofertas de 25 segundos y estados al instante.
+              </div>
+            </section>
+          )}
+
+          {/* Formulario Email / Contraseña Supabase */}
+          <section
+            className={`${
+              demoActive ? 'lg:col-span-5' : ''
+            } bg-white border-2 border-slate-200 rounded-2xl p-5 sm:p-6 shadow-sm space-y-5`}
+          >
             <div className="flex items-center gap-3 border-b-2 border-slate-100 pb-4">
               <div className="w-10 h-10 rounded-xl bg-slate-100 text-[#0F172A] flex items-center justify-center">
                 <ShieldCheck className="w-5 h-5" />
@@ -377,7 +389,7 @@ export default function LoginPage() {
                     autoComplete="email"
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
-                    placeholder="central@domicentral.co"
+                    placeholder={demoActive ? 'central@domicentral.co' : 'tu@correo.com'}
                     className="w-full pl-11 pr-4 py-3.5 rounded-xl border-2 border-slate-300 bg-white text-[#0F172A] font-semibold text-base placeholder:text-slate-400 focus:border-[#059669] focus:outline-none"
                   />
                 </div>
@@ -415,29 +427,31 @@ export default function LoginPage() {
               </button>
             </form>
 
-            <div className="rounded-xl bg-slate-50 border border-slate-200 p-3.5 space-y-1.5 text-xs text-slate-700">
-              <p className="font-extrabold text-[#0F172A]">
-                Cuentas preconfiguradas (Seed / Demo):
-              </p>
-              <p>
-                • <strong>Admin:</strong>{' '}
-                <code className="font-mono bg-white px-1.5 py-0.5 rounded border border-slate-200">
-                  central@domicentral.co
-                </code>
-              </p>
-              <p>
-                • <strong>Repartidor 1:</strong>{' '}
-                <code className="font-mono bg-white px-1.5 py-0.5 rounded border border-slate-200">
-                  jhon.mendez@domicentral.co
-                </code>
-              </p>
-              <p>
-                • <strong>Repartidor 2:</strong>{' '}
-                <code className="font-mono bg-white px-1.5 py-0.5 rounded border border-slate-200">
-                  camila.rojas@domicentral.co
-                </code>
-              </p>
-            </div>
+            {demoActive && (
+              <div className="rounded-xl bg-slate-50 border border-slate-200 p-3.5 space-y-1.5 text-xs text-slate-700">
+                <p className="font-extrabold text-[#0F172A]">
+                  Cuentas preconfiguradas (Seed / Demo):
+                </p>
+                <p>
+                  • <strong>Admin:</strong>{' '}
+                  <code className="font-mono bg-white px-1.5 py-0.5 rounded border border-slate-200">
+                    central@domicentral.co
+                  </code>
+                </p>
+                <p>
+                  • <strong>Repartidor 1:</strong>{' '}
+                  <code className="font-mono bg-white px-1.5 py-0.5 rounded border border-slate-200">
+                    jhon.mendez@domicentral.co
+                  </code>
+                </p>
+                <p>
+                  • <strong>Repartidor 2:</strong>{' '}
+                  <code className="font-mono bg-white px-1.5 py-0.5 rounded border border-slate-200">
+                    camila.rojas@domicentral.co
+                  </code>
+                </p>
+              </div>
+            )}
           </section>
         </div>
       </div>
