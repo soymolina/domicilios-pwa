@@ -18,7 +18,7 @@ import {
 } from 'lucide-react';
 import type { Order, PaymentMethod } from '@/types/database';
 import {
-  buildGoogleMapsNavUrl,
+  buildDefaultMapsNavUrl,
   buildWhatsAppUrl,
   formatCOP,
   formatColombiaTime,
@@ -64,13 +64,13 @@ export function ActiveOrderView({
   const isStepPickup = order.status === 'accepted';
   const paymentBadge = getPaymentMethodBadge(order.payment_method);
 
-  const pickupMapsUrl = buildGoogleMapsNavUrl({
+  const pickupNav = buildDefaultMapsNavUrl({
     lat: order.pickup_lat,
     lng: order.pickup_lng,
     address: order.pickup_address,
   });
 
-  const deliveryMapsUrl = buildGoogleMapsNavUrl({
+  const deliveryNav = buildDefaultMapsNavUrl({
     lat: order.delivery_lat,
     lng: order.delivery_lng,
     address: order.delivery_address,
@@ -236,13 +236,13 @@ export function ActiveOrderView({
                 </p>
 
                 <a
-                  href={pickupMapsUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
+                  href={pickupNav.href}
+                  target={pickupNav.isNativeScheme ? undefined : '_blank'}
+                  rel={pickupNav.isNativeScheme ? undefined : 'noopener noreferrer'}
                   className="mt-3.5 flex min-h-[58px] w-full items-center justify-center gap-2.5 rounded-2xl border-2 border-slate-900 bg-slate-900 px-4 py-3.5 text-center text-base font-extrabold text-white shadow-sm transition active:scale-[0.98] hover:bg-slate-800"
                 >
                   <Navigation className="h-5 w-5 shrink-0 text-emerald-400" />
-                  <span>Abrir Recogida en Google Maps</span>
+                  <span>Navegar a Recogida</span>
                   <ExternalLink className="h-4 w-4 shrink-0 opacity-80" />
                 </a>
               </div>
@@ -307,13 +307,13 @@ export function ActiveOrderView({
                 </p>
 
                 <a
-                  href={deliveryMapsUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
+                  href={deliveryNav.href}
+                  target={deliveryNav.isNativeScheme ? undefined : '_blank'}
+                  rel={deliveryNav.isNativeScheme ? undefined : 'noopener noreferrer'}
                   className="mt-3.5 flex min-h-[58px] w-full items-center justify-center gap-2.5 rounded-2xl border-2 border-slate-900 bg-slate-900 px-4 py-3.5 text-center text-base font-extrabold text-white shadow-sm transition active:scale-[0.98] hover:bg-slate-800"
                 >
                   <Navigation className="h-5 w-5 shrink-0 text-emerald-400" />
-                  <span>Abrir Entrega en Google Maps</span>
+                  <span>Navegar a Entrega</span>
                   <ExternalLink className="h-4 w-4 shrink-0 opacity-80" />
                 </a>
               </div>

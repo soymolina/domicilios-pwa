@@ -33,7 +33,7 @@ const PickupMapPicker = dynamic(
     ssr: false,
     loading: () => (
       <div className="w-full h-56 rounded-2xl border-2 border-slate-300 bg-slate-100 flex items-center justify-center text-xs font-extrabold text-slate-600">
-        Cargando mapa OpenStreetMap...
+        Cargando mapa interactivo...
       </div>
     ),
   }

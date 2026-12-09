@@ -70,6 +70,16 @@ export function getTodayColombiaDateKey(): string {
   return toColombiaDateKey(new Date().toISOString());
 }
 
+function formatValleduparAddressQuery(address: string): string {
+  const cleanAddress = address.trim();
+  const lowerAddress = cleanAddress.toLowerCase();
+  return lowerAddress.includes('valledupar')
+    ? lowerAddress.includes('colombia')
+      ? cleanAddress
+      : `${cleanAddress}, Colombia`
+    : `${cleanAddress}, Valledupar, Cesar, Colombia`;
+}
+
 /**
  * Construye URL directa de navegación paso a paso en Google Maps
  */
@@ -84,19 +94,66 @@ export function buildGoogleMapsNavUrl(params: {
     typeof params.lng === 'number' &&
     Number.isFinite(params.lng);
 
-  const cleanAddress = params.address.trim();
-  const lowerAddress = cleanAddress.toLowerCase();
-  const addressQuery = lowerAddress.includes('valledupar')
-    ? lowerAddress.includes('colombia')
-      ? cleanAddress
-      : `${cleanAddress}, Colombia`
-    : `${cleanAddress}, Valledupar, Cesar, Colombia`;
+  const addressQuery = formatValleduparAddressQuery(params.address);
 
   const destination = hasValidCoords
     ? `${params.lat},${params.lng}`
     : encodeURIComponent(addressQuery);
 
   return `https://www.google.com/maps/dir/?api=1&destination=${destination}&travelmode=driving`;
+}
+
+export interface NavLinkResult {
+  href: string;
+  isNativeScheme: boolean;
+}
+
+/**
+ * Construye enlace para abrir la app de mapas predeterminada del celular
+ * (geo: en Android, Apple Maps en iOS, Google Maps web en escritorio)
+ */
+export function buildDefaultMapsNavUrl(params: {
+  lat?: number | null;
+  lng?: number | null;
+  address: string;
+}): NavLinkResult {
+  const hasValidCoords =
+    typeof params.lat === 'number' &&
+    Number.isFinite(params.lat) &&
+    typeof params.lng === 'number' &&
+    Number.isFinite(params.lng);
+
+  const addressQuery = formatValleduparAddressQuery(params.address);
+
+  const ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
+  const isAndroid = /Android/i.test(ua);
+  const isIOS =
+    /iPad|iPhone|iPod/i.test(ua) ||
+    (typeof navigator !== 'undefined' &&
+      navigator.platform === 'MacIntel' &&
+      navigator.maxTouchPoints > 1);
+
+  if (isAndroid) {
+    const href = hasValidCoords
+      ? `geo:${params.lat},${params.lng}?q=${params.lat},${params.lng}`
+      : `geo:0,0?q=${encodeURIComponent(addressQuery)}`;
+    return { href, isNativeScheme: true };
+  }
+
+  if (isIOS) {
+    const daddr = hasValidCoords
+      ? `${params.lat},${params.lng}`
+      : encodeURIComponent(addressQuery);
+    return {
+      href: `https://maps.apple.com/?daddr=${daddr}&dirflg=d`,
+      isNativeScheme: false,
+    };
+  }
+
+  return {
+    href: buildGoogleMapsNavUrl(params),
+    isNativeScheme: false,
+  };
 }
 
 /**

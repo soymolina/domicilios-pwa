@@ -6,11 +6,33 @@ import {
   Crosshair,
   LocateFixed,
   MapPin,
+  Moon,
   Navigation,
   RotateCcw,
+  Sun,
 } from 'lucide-react';
 import type { Profile } from '@/types/database';
 import { DEFAULT_CITY_CENTER, haversineDistanceKm } from '@/lib/geo';
+
+type MapTheme = 'day' | 'night';
+
+const MAP_THEME_STORAGE_KEY = 'nexa_admin_map_theme';
+
+const TILE_LAYERS: Record<
+  MapTheme,
+  { url: string; attribution: string; maxZoom: number }
+> = {
+  day: {
+    url: 'https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png',
+    attribution: '&copy; OpenStreetMap &copy; CARTO',
+    maxZoom: 20,
+  },
+  night: {
+    url: 'https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png',
+    attribution: '&copy; OpenStreetMap &copy; CARTO',
+    maxZoom: 20,
+  },
+};
 
 export interface GeoCoords {
   lat: number;
@@ -50,19 +72,24 @@ function createPinIcon(label: string, bgHex: string, borderHex: string): L.DivIc
   });
 }
 
-function createDriverDotIcon(plateOrInitial: string): L.DivIcon {
+function createDriverDotIcon(plateOrInitial: string, isNight = false): L.DivIcon {
+  const bg = isNight ? '#064E3B' : '#0F172A';
+  const shadow = isNight
+    ? '0 0 0 2px rgba(52, 211, 153, 0.3), 0 2px 8px rgba(0, 0, 0, 0.65)'
+    : '0 2px 6px rgba(15, 23, 42, 0.35)';
+
   return L.divIcon({
     className: 'domicentral-driver-pin',
     html: `<div style="
       padding: 2px 6px;
       border-radius: 9999px;
-      background: #0F172A;
+      background: ${bg};
       border: 2px solid #34D399;
       color: #FFFFFF;
       font-weight: 800;
       font-size: 10px;
       white-space: nowrap;
-      box-shadow: 0 2px 6px rgba(15, 23, 42, 0.35);
+      box-shadow: ${shadow};
     ">${plateOrInitial}</div>`,
     iconSize: [52, 22],
     iconAnchor: [26, 11],
@@ -82,11 +109,22 @@ export default function PickupMapPicker({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<L.Map | null>(null);
   const layerGroupRef = useRef<L.LayerGroup | null>(null);
+  const tileLayerRef = useRef<L.TileLayer | null>(null);
   const activeModeRef = useRef<'pickup' | 'delivery'>(activePinMode);
   const onChangePickupRef = useRef(onChangePickup);
   const onChangeDeliveryRef = useRef(onChangeDelivery);
   const [locating, setLocating] = useState(false);
   const [geoError, setGeoError] = useState<string | null>(null);
+  const [mapTheme, setMapTheme] = useState<MapTheme>(() => {
+    if (typeof window === 'undefined') return 'day';
+    try {
+      return window.localStorage.getItem(MAP_THEME_STORAGE_KEY) === 'night'
+        ? 'night'
+        : 'day';
+    } catch {
+      return 'day';
+    }
+  });
 
   useEffect(() => {
     activeModeRef.current = activePinMode;
@@ -115,11 +153,6 @@ export default function PickupMapPicker({
       zoomControl: true,
     });
 
-    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-      attribution: '&copy; OpenStreetMap',
-      maxZoom: 19,
-    }).addTo(map);
-
     const layerGroup = L.layerGroup().addTo(map);
     mapRef.current = map;
     layerGroupRef.current = layerGroup;
@@ -145,10 +178,34 @@ export default function PickupMapPicker({
       map.remove();
       mapRef.current = null;
       layerGroupRef.current = null;
+      tileLayerRef.current = null;
     };
-    // Solo se monta una vez en cliente; las capas se sincronizan en el efecto inferior
+    // Solo se monta una vez en cliente; las capas se sincronizan en los efectos inferiores
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Aplicar capa CARTO HD Día / Noche sin recrear el mapa
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+
+    if (tileLayerRef.current) {
+      map.removeLayer(tileLayerRef.current);
+    }
+
+    const cfg = TILE_LAYERS[mapTheme];
+    tileLayerRef.current = L.tileLayer(cfg.url, {
+      attribution: cfg.attribution,
+      subdomains: 'abcd',
+      maxZoom: cfg.maxZoom,
+    }).addTo(map);
+
+    try {
+      window.localStorage.setItem(MAP_THEME_STORAGE_KEY, mapTheme);
+    } catch {
+      // Ignorar si localStorage no está disponible
+    }
+  }, [mapTheme]);
 
   // Sincronización de marcadores de recogida, entrega y repartidores conectados
   useEffect(() => {
@@ -169,7 +226,7 @@ export default function PickupMapPicker({
       ) {
         const tag = driver.vehicle_plate || driver.full_name.split(' ')[0] || 'Moto';
         const marker = L.marker([driver.last_lat, driver.last_lng], {
-          icon: createDriverDotIcon(tag),
+          icon: createDriverDotIcon(tag, mapTheme === 'night'),
           interactive: true,
         });
         marker.bindTooltip(`${driver.full_name} (${driver.vehicle_plate || 'Sin placa'})`, {
@@ -202,13 +259,13 @@ export default function PickupMapPicker({
           [deliveryCoords.lat, deliveryCoords.lng],
         ],
         {
-          color: '#059669',
-          weight: 3,
+          color: mapTheme === 'night' ? '#34D399' : '#059669',
+          weight: 3.5,
           dashArray: '6, 6',
         }
       ).addTo(group);
     }
-  }, [pickupCoords, deliveryCoords, onlineDrivers]);
+  }, [pickupCoords, deliveryCoords, onlineDrivers, mapTheme]);
 
   const handleSetCenterQuickPin = () => {
     setGeoError(null);
@@ -332,6 +389,33 @@ export default function PickupMapPicker({
               Limpiar
             </button>
           )}
+
+          <button
+            type="button"
+            onClick={() => setMapTheme((prev) => (prev === 'day' ? 'night' : 'day'))}
+            className={`inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-extrabold cursor-pointer transition-colors ${
+              mapTheme === 'night'
+                ? 'bg-slate-900 hover:bg-slate-800 text-amber-300 border-2 border-slate-700'
+                : 'bg-white hover:bg-slate-100 text-slate-800 border-2 border-slate-300'
+            }`}
+            title={
+              mapTheme === 'day'
+                ? 'Cambiar mapa a modo noche'
+                : 'Cambiar mapa a modo día'
+            }
+          >
+            {mapTheme === 'day' ? (
+              <>
+                <Moon className="w-3.5 h-3.5" />
+                Noche
+              </>
+            ) : (
+              <>
+                <Sun className="w-3.5 h-3.5" />
+                Día
+              </>
+            )}
+          </button>
         </div>
       </div>
 
@@ -357,7 +441,11 @@ export default function PickupMapPicker({
 
       <div
         ref={containerRef}
-        className="w-full h-56 sm:h-64 rounded-xl border-2 border-slate-300 overflow-hidden bg-slate-200"
+        className={`w-full h-56 sm:h-64 rounded-xl border-2 overflow-hidden ${
+          mapTheme === 'night'
+            ? 'border-slate-700 bg-slate-900'
+            : 'border-slate-300 bg-slate-200'
+        }`}
         aria-label="Mapa interactivo de recogida y entrega"
       />
 
