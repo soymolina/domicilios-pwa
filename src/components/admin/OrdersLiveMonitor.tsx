@@ -565,7 +565,7 @@ export function OrdersLiveMonitor({
                             order.client_phone,
                             `Hola ${
                               order.client_name || ''
-                            }, te escribimos de DomiCentral sobre tu pedido ${
+                            }, te escribimos de Mensajería Nexa sobre tu pedido ${
                               order.order_code
                             }.`
                           )}
@@ -602,7 +602,7 @@ export function OrdersLiveMonitor({
                         <a
                           href={buildWhatsAppUrl(
                             assignedDriver.phone,
-                            `Central DomiCentral - Pedido ${order.order_code}`
+                            `Central Mensajería Nexa - Pedido ${order.order_code}`
                           )}
                           target="_blank"
                           rel="noopener noreferrer"

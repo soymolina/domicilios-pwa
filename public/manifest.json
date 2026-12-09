@@ -1,6 +1,6 @@
 {
-  "name": "DomiCentral Colombia — Despacho y Repartidores",
-  "short_name": "DomiCentral",
+  "name": "Mensajería Nexa — Despacho y Repartidores",
+  "short_name": "Mensajería Nexa",
   "description": "Plataforma PWA en tiempo real para centrales de domicilios y repartidores en Colombia.",
   "lang": "es-CO",
   "start_url": "/login",

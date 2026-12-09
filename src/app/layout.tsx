@@ -10,14 +10,14 @@ export const viewport: Viewport = {
 };
 
 export const metadata: Metadata = {
-  title: 'DomiCentral Colombia — Central y App de Repartidores',
+  title: 'Mensajería Nexa — Central y App de Repartidores',
   description:
-    'Plataforma PWA en tiempo real para gestión de centrales de domicilios, despacho inteligente por cercanía y cuadre diario en Pesos Colombianos.',
+    'Plataforma en tiempo real para gestión de centrales de domicilios, despacho inteligente por cercanía y cuadre diario en Pesos Colombianos.',
   manifest: '/manifest.json',
   appleWebApp: {
     capable: true,
     statusBarStyle: 'default',
-    title: 'DomiCentral',
+    title: 'Mensajería Nexa',
   },
   other: {
     'mobile-web-app-capable': 'yes',

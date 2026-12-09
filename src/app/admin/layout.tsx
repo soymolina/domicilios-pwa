@@ -91,7 +91,7 @@ export default function AdminLayout({
             Verificando acceso de Central...
           </p>
           <p className="text-xs font-semibold text-slate-600">
-            Cargando sesión de operador DomiCentral Colombia
+            Cargando sesión de operador Mensajería Nexa
           </p>
         </div>
       </div>
@@ -172,14 +172,14 @@ export default function AdminLayout({
               <Link
                 href="/admin"
                 className="w-10 h-10 rounded-xl bg-[#059669] text-white flex items-center justify-center shrink-0 shadow-xs"
-                aria-label="Central DomiCentral"
+                aria-label="Central Mensajería Nexa"
               >
                 <Building2 className="w-5 h-5" />
               </Link>
               <div>
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="text-base sm:text-lg font-extrabold tracking-tight text-[#0F172A]">
-                    DomiCentral
+                    Mensajería Nexa
                   </span>
                   {demoMode ? (
                     <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-extrabold bg-amber-50 text-[#B45309] border border-amber-300">

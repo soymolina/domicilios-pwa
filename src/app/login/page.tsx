@@ -10,7 +10,6 @@ import {
   Mail,
   RefreshCw,
   ShieldCheck,
-  Smartphone,
   AlertCircle,
   ArrowRight,
 } from 'lucide-react';
@@ -133,43 +132,32 @@ export default function LoginPage() {
   };
 
   return (
-    <main className="min-h-screen bg-[#F8FAFC] text-[#0F172A] py-6 px-4 sm:px-6 lg:px-8">
-      <div className="max-w-5xl mx-auto space-y-6">
+    <main className="min-h-screen bg-[#F8FAFC] text-[#0F172A] py-8 px-4 sm:px-6 lg:px-8 flex flex-col justify-center">
+      <div className={`${demoActive ? 'max-w-5xl' : 'max-w-md'} mx-auto w-full space-y-5`}>
         {/* Encabezado Principal */}
         <header className="bg-white border-2 border-slate-200 rounded-2xl p-5 sm:p-6 shadow-sm flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-          <div className="flex items-start sm:items-center gap-4">
+          <div className="flex items-center gap-4">
             <div className="w-14 h-14 rounded-2xl bg-[#059669] text-white flex items-center justify-center shrink-0 shadow-sm">
               <Bike className="w-8 h-8" strokeWidth={2.4} />
             </div>
             <div>
-              <div className="flex flex-wrap items-center gap-2">
-                <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-[#0F172A]">
-                  DomiCentral Colombia
-                </h1>
-                <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-emerald-50 text-[#059669] border border-emerald-300">
-                  <Smartphone className="w-3.5 h-3.5" />
-                  PWA Tiempo Real
-                </span>
-              </div>
-              <p className="text-sm sm:text-base text-slate-700 mt-1 font-medium">
-                Despacho de domicilios, asignación inteligente por cercanía y cuadre diario en COP.
+              <h1 className="text-2xl font-extrabold tracking-tight text-[#0F172A]">
+                Mensajería Nexa
+              </h1>
+              <p className="text-sm text-slate-600 mt-0.5 font-medium">
+                Gestión y despacho de domicilios en tiempo real.
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-2 self-start sm:self-center">
-            {demoActive ? (
+          {demoActive && (
+            <div className="flex items-center gap-2 self-start sm:self-center">
               <span className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs sm:text-sm font-bold bg-amber-50 text-[#B45309] border-2 border-amber-300">
                 <span className="w-2.5 h-2.5 rounded-full bg-[#D97706]" />
                 Modo Demo en Vivo Activo
               </span>
-            ) : (
-              <span className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs sm:text-sm font-bold bg-emerald-50 text-[#059669] border-2 border-emerald-300">
-                <span className="w-2.5 h-2.5 rounded-full bg-[#059669]" />
-                Supabase Cloud Conectado
-              </span>
-            )}
-          </div>
+            </div>
+          )}
         </header>
 
         {/* Sesión activa actual (acceso directo si ya ingresó en esta pestaña) */}
@@ -224,7 +212,7 @@ export default function LoginPage() {
           className={
             demoActive
               ? 'grid grid-cols-1 lg:grid-cols-12 gap-6 items-start'
-              : 'max-w-md mx-auto w-full'
+              : 'w-full'
           }
         >
           {/* Columna Izquierda (7 cols): Modo Demo Rápido (solo cuando no hay Supabase configurado) */}
@@ -368,7 +356,9 @@ export default function LoginPage() {
                   Ingreso con Correo y Contraseña
                 </h2>
                 <p className="text-xs font-semibold text-slate-600">
-                  Autenticación Supabase Auth ({demoActive ? 'compatible con cuentas demo' : 'conectado a producción'})
+                  {demoActive
+                    ? 'Autenticación Supabase Auth (compatible con cuentas demo)'
+                    : 'Acceso para administradores y repartidores'}
                 </p>
               </div>
             </div>
