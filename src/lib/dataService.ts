@@ -343,13 +343,27 @@ export async function signInWithPassword(
     };
   }
 
+  if (data.session) {
+    await supabase.auth.setSession({
+      access_token: data.session.access_token,
+      refresh_token: data.session.refresh_token,
+    });
+  }
+
   const { data: profileData, error: profileErr } = await supabase
     .from('profiles')
     .select('*')
     .eq('id', data.user.id)
     .maybeSingle();
 
-  if (profileErr || !profileData) {
+  if (profileErr) {
+    return {
+      profile: null,
+      error: `Error al consultar perfil: ${profileErr.message}`,
+    };
+  }
+
+  if (!profileData) {
     return {
       profile: null,
       error:
