@@ -353,7 +353,7 @@ export async function signInWithPassword(
     return {
       profile: null,
       error:
-        'Tu usuario no tiene perfil registrado en la tabla profiles. Ejecuta supabase/schema.sql y supabase/seed.sql.',
+        'Tu cuenta aún no tiene un perfil habilitado. Contacta al administrador.',
     };
   }
 
