@@ -50,6 +50,7 @@ function normalizeProfileRow(row: Partial<Profile> & { id: string }): Profile {
     role: row.role === 'admin' ? 'admin' : 'driver',
     vehicle_plate: row.vehicle_plate ?? null,
     is_online: Boolean(row.is_online),
+    is_active: row.is_active !== false,
     last_lat:
       row.last_lat !== null && row.last_lat !== undefined
         ? Number(row.last_lat)
@@ -394,6 +395,7 @@ export async function loginDemoAsAdmin(): Promise<Profile> {
       role: 'admin',
       vehicle_plate: null,
       is_online: true,
+      is_active: true,
       last_lat: DEFAULT_CITY_CENTER.lat,
       last_lng: DEFAULT_CITY_CENTER.lng,
       last_location_at: new Date().toISOString(),
@@ -583,6 +585,15 @@ export async function acceptOrder(
 ): Promise<AcceptOrderResult> {
   if (isDemoMode()) {
     const state = readDemoState();
+    const driver = state.profiles.find((p) => p.id === driverId);
+    if (driver && driver.is_active === false) {
+      return {
+        success: false,
+        message:
+          'Tu cuenta está suspendida por la central. Comunícate para habilitar tu servicio.',
+      };
+    }
+
     const order = state.orders.find((o) => o.id === orderId);
 
     if (!order || order.status !== 'pending') {
@@ -875,6 +886,7 @@ export async function createDriver(input: CreateDriverInput): Promise<Profile> {
       role: 'driver',
       vehicle_plate: cleanPlate,
       is_online: false,
+      is_active: true,
       last_lat: Math.round((DEFAULT_CITY_CENTER.lat + jitterLat) * 10000) / 10000,
       last_lng: Math.round((DEFAULT_CITY_CENTER.lng + jitterLng) * 10000) / 10000,
       last_location_at: new Date().toISOString(),
@@ -959,6 +971,7 @@ export async function createAdminUser(input: CreateAdminInput): Promise<Profile>
       role: 'admin',
       vehicle_plate: null,
       is_online: true,
+      is_active: true,
       last_lat: DEFAULT_CITY_CENTER.lat,
       last_lng: DEFAULT_CITY_CENTER.lng,
       last_location_at: new Date().toISOString(),
@@ -1091,6 +1104,12 @@ export async function setDriverOnline(
     const driver = state.profiles.find((p) => p.id === driverId);
     if (!driver) throw new Error('Repartidor no encontrado.');
 
+    if (isOnline && driver.is_active === false) {
+      throw new Error(
+        'Tu cuenta está suspendida por la central. Comunícate para habilitar tu servicio.'
+      );
+    }
+
     driver.is_online = isOnline;
     if (coords && Number.isFinite(coords.lat) && Number.isFinite(coords.lng)) {
       driver.last_lat = coords.lat;
@@ -1129,6 +1148,107 @@ export async function setDriverOnline(
 
   notifyRealtimeSubscribers();
   return normalizeProfileRow(data as Profile);
+}
+
+export async function setDriverAccountActive(
+  driverId: string,
+  isActive: boolean
+): Promise<Profile> {
+  if (isDemoMode()) {
+    const state = readDemoState();
+    const driver = state.profiles.find((p) => p.id === driverId);
+    if (!driver) throw new Error('Repartidor no encontrado.');
+
+    driver.is_active = isActive;
+    if (!isActive) {
+      driver.is_online = false;
+      state.offers.forEach((offer) => {
+        if (offer.driver_id === driverId && offer.status === 'offered') {
+          offer.status = 'expired';
+        }
+      });
+    }
+
+    writeDemoState(state, true);
+    return { ...driver };
+  }
+
+  const supabase = getSupabaseClient();
+  if (!supabase) throw new Error('Cliente Supabase no disponible.');
+
+  const patch = isActive
+    ? { is_active: true }
+    : { is_active: false, is_online: false };
+
+  const { data, error } = await supabase
+    .from('profiles')
+    .update(patch)
+    .eq('id', driverId)
+    .select('*')
+    .single();
+
+  if (error || !data) {
+    throw new Error(
+      error?.message || 'No se pudo cambiar el estado de la cuenta.'
+    );
+  }
+
+  if (!isActive) {
+    await supabase
+      .from('order_offers')
+      .update({ status: 'expired' })
+      .eq('driver_id', driverId)
+      .eq('status', 'offered');
+  }
+
+  notifyRealtimeSubscribers();
+  return normalizeProfileRow(data as Profile);
+}
+
+export async function suspendAllDrivers(): Promise<number> {
+  if (isDemoMode()) {
+    const state = readDemoState();
+    let count = 0;
+    state.profiles.forEach((p) => {
+      if (p.role === 'driver') {
+        if (p.is_active !== false || p.is_online) {
+          count += 1;
+        }
+        p.is_active = false;
+        p.is_online = false;
+      }
+    });
+    state.offers.forEach((offer) => {
+      if (offer.status === 'offered') {
+        offer.status = 'expired';
+      }
+    });
+    writeDemoState(state, true);
+    return count;
+  }
+
+  const supabase = getSupabaseClient();
+  if (!supabase) throw new Error('Cliente Supabase no disponible.');
+
+  const { data, error } = await supabase
+    .from('profiles')
+    .update({ is_active: false, is_online: false })
+    .eq('role', 'driver')
+    .select('id');
+
+  if (error) {
+    throw new Error(
+      error.message || 'No se pudo pausar la flota de repartidores.'
+    );
+  }
+
+  await supabase
+    .from('order_offers')
+    .update({ status: 'expired' })
+    .eq('status', 'offered');
+
+  notifyRealtimeSubscribers();
+  return data?.length ?? 0;
 }
 
 export async function updateDriverLocation(

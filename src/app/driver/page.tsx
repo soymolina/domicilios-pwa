@@ -9,6 +9,7 @@ import {
   LocateFixed,
   Power,
   Radio,
+  ShieldOff,
   Volume2,
   Wallet,
   X,
@@ -280,7 +281,12 @@ export default function DriverHomePage() {
       }
     }
 
-    if (hasBrandNewAlert && currentDriver.is_online && !hasActiveService) {
+    if (
+      hasBrandNewAlert &&
+      currentDriver.is_online &&
+      currentDriver.is_active !== false &&
+      !hasActiveService
+    ) {
       void playNewOrderAlert();
     }
   }, []);
@@ -324,9 +330,9 @@ export default function DriverHomePage() {
     };
   }, [driver?.id, syncDriverOrdersAndOffers]);
 
-  // Pulso automático de ubicación GPS cada 45 segundos mientras el repartidor esté Conectado
+  // Pulso automático de ubicación GPS cada 45 segundos mientras el repartidor esté Conectado y Activo
   useEffect(() => {
-    if (!driver?.id || !driver.is_online) {
+    if (!driver?.id || !driver.is_online || driver.is_active === false) {
       return;
     }
 
@@ -389,11 +395,13 @@ export default function DriverHomePage() {
       active = false;
       window.clearInterval(gpsInterval);
     };
-  }, [driver?.id, driver?.is_online, setDriverSnapshot]);
+  }, [driver?.id, driver?.is_online, driver?.is_active, setDriverSnapshot]);
 
   if (!driver) {
     return null;
   }
+
+  const isSuspended = driver.is_active === false;
 
   const activeOrder =
     orders.find(
@@ -412,6 +420,12 @@ export default function DriverHomePage() {
 
   const handleToggleConnection = async () => {
     if (togglingOnline) return;
+    if (isSuspended) {
+      setCollisionAlert(
+        'Tu cuenta está suspendida por la central. Comunícate para habilitar tu servicio.'
+      );
+      return;
+    }
     setTogglingOnline(true);
     setCollisionAlert(null);
 
@@ -583,120 +597,150 @@ export default function DriverHomePage() {
 
   return (
     <div className="space-y-4">
-      {/* INTERRUPTOR PRINCIPAL DE CONEXIÓN (Gigante, alto contraste para exterior) */}
-      <section
-        aria-label="Control de conexión y timbre"
-        className="rounded-3xl border-2 border-slate-300 bg-white p-3.5 shadow-sm space-y-3"
-      >
-        <button
-          type="button"
-          role="switch"
-          aria-checked={driver.is_online}
-          disabled={togglingOnline}
-          onClick={() => void handleToggleConnection()}
-          className={`flex min-h-[76px] w-full items-center justify-between gap-3 rounded-2xl border-2 px-4 py-3.5 text-left shadow-md transition active:scale-[0.99] disabled:opacity-70 ${
-            driver.is_online
-              ? 'border-emerald-800 bg-emerald-600 text-white hover:bg-emerald-700'
-              : 'border-slate-900 bg-slate-200 text-slate-950 hover:bg-slate-300'
-          }`}
+      {/* INTERRUPTOR PRINCIPAL DE CONEXIÓN O AVISO DE CUENTA SUSPENDIDA */}
+      {isSuspended ? (
+        <section
+          role="alert"
+          aria-label="Cuenta suspendida por la central"
+          className="rounded-3xl border-2 border-red-600 bg-red-50 p-5 shadow-md space-y-2.5 text-red-950"
         >
-          <div className="flex min-w-0 items-center gap-3">
-            <span
-              className={`flex h-12 w-12 shrink-0 items-center justify-center rounded-xl ${
-                driver.is_online
-                  ? 'bg-white text-emerald-700'
-                  : 'bg-slate-900 text-white'
-              }`}
-            >
-              <Power className="h-7 w-7 stroke-[2.5]" />
+          <div className="flex items-start gap-3">
+            <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-red-600 text-white">
+              <ShieldOff className="h-6 w-6" />
             </span>
-
-            <div className="min-w-0">
-              <p className="text-lg font-black leading-tight tracking-tight sm:text-xl">
-                {driver.is_online
-                  ? activeOrder
-                    ? 'CONECTADO (En servicio)'
-                    : 'CONECTADO (Disponible)'
-                  : 'DESCONECTADO'}
+            <div>
+              <p className="text-xs font-black uppercase tracking-wider text-red-700">
+                Acceso restringido
               </p>
-              <p
-                className={`mt-0.5 text-xs font-extrabold ${
-                  driver.is_online ? 'text-emerald-100' : 'text-slate-700'
-                }`}
-              >
-                {togglingOnline
-                  ? 'Actualizando estado...'
-                  : driver.is_online
-                    ? 'Toca para desconectarte al terminar turno'
-                    : 'Toca aquí para conectarte y recibir pedidos'}
+              <h2 className="text-lg font-black leading-tight text-red-950 sm:text-xl">
+                CUENTA SUSPENDIDA POR LA CENTRAL
+              </h2>
+              <p className="mt-1 text-sm font-bold text-red-900">
+                No puedes recibir ni aceptar nuevos domicilios hasta ponerte al
+                día y que la central habilite nuevamente tu servicio.
+              </p>
+              <p className="mt-1.5 text-xs font-extrabold text-red-800">
+                Puedes revisar tus entregas y comisión pendiente en la pestaña{' '}
+                <strong>Mis Ganancias de Hoy</strong>.
               </p>
             </div>
           </div>
-
-          {/* Píldora visual del switch */}
-          <span
-            className={`relative inline-flex h-9 w-16 shrink-0 items-center rounded-full border-2 p-1 transition-colors ${
+        </section>
+      ) : (
+        <section
+          aria-label="Control de conexión y timbre"
+          className="rounded-3xl border-2 border-slate-300 bg-white p-3.5 shadow-sm space-y-3"
+        >
+          <button
+            type="button"
+            role="switch"
+            aria-checked={driver.is_online}
+            disabled={togglingOnline}
+            onClick={() => void handleToggleConnection()}
+            className={`flex min-h-[76px] w-full items-center justify-between gap-3 rounded-2xl border-2 px-4 py-3.5 text-left shadow-md transition active:scale-[0.99] disabled:opacity-70 ${
               driver.is_online
-                ? 'border-white/80 bg-emerald-900'
-                : 'border-slate-700 bg-slate-400'
+                ? 'border-emerald-800 bg-emerald-600 text-white hover:bg-emerald-700'
+                : 'border-slate-900 bg-slate-200 text-slate-950 hover:bg-slate-300'
             }`}
           >
+            <div className="flex min-w-0 items-center gap-3">
+              <span
+                className={`flex h-12 w-12 shrink-0 items-center justify-center rounded-xl ${
+                  driver.is_online
+                    ? 'bg-white text-emerald-700'
+                    : 'bg-slate-900 text-white'
+                }`}
+              >
+                <Power className="h-7 w-7 stroke-[2.5]" />
+              </span>
+
+              <div className="min-w-0">
+                <p className="text-lg font-black leading-tight tracking-tight sm:text-xl">
+                  {driver.is_online
+                    ? activeOrder
+                      ? 'CONECTADO (En servicio)'
+                      : 'CONECTADO (Disponible)'
+                    : 'DESCONECTADO'}
+                </p>
+                <p
+                  className={`mt-0.5 text-xs font-extrabold ${
+                    driver.is_online ? 'text-emerald-100' : 'text-slate-700'
+                  }`}
+                >
+                  {togglingOnline
+                    ? 'Actualizando estado...'
+                    : driver.is_online
+                      ? 'Toca para desconectarte al terminar turno'
+                      : 'Toca aquí para conectarte y recibir pedidos'}
+                </p>
+              </div>
+            </div>
+
+            {/* Píldora visual del switch */}
             <span
-              className={`inline-block h-6 w-6 transform rounded-full bg-white shadow-sm transition-transform ${
-                driver.is_online ? 'translate-x-7' : 'translate-x-0'
+              className={`relative inline-flex h-9 w-16 shrink-0 items-center rounded-full border-2 p-1 transition-colors ${
+                driver.is_online
+                  ? 'border-white/80 bg-emerald-900'
+                  : 'border-slate-700 bg-slate-400'
               }`}
-            />
-          </span>
-        </button>
+            >
+              <span
+                className={`inline-block h-6 w-6 transform rounded-full bg-white shadow-sm transition-transform ${
+                  driver.is_online ? 'translate-x-7' : 'translate-x-0'
+                }`}
+              />
+            </span>
+          </button>
 
-        {/* Barra de Estado GPS (45s) + Botón accesible "Probar timbre" */}
-        <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-          <button
-            type="button"
-            onClick={() => void handleManualGpsRefresh()}
-            title="Actualizar ubicación GPS ahora"
-            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-300 bg-slate-50 px-3 py-1.5 text-xs font-extrabold text-slate-800 transition hover:bg-slate-100"
-          >
-            {driver.is_online ? (
-              <>
-                <Radio className="h-3.5 w-3.5 text-emerald-600" />
-                <span>
-                  {gpsMode === 'real'
-                    ? 'GPS en vivo (45s)'
-                    : 'GPS simulado activo'}
-                </span>
-                {driver.last_location_at && (
-                  <span className="text-slate-500">
-                    · {formatColombiaTime(driver.last_location_at)}
+          {/* Barra de Estado GPS (45s) + Botón accesible "Probar timbre" */}
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+            <button
+              type="button"
+              onClick={() => void handleManualGpsRefresh()}
+              title="Actualizar ubicación GPS ahora"
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-300 bg-slate-50 px-3 py-1.5 text-xs font-extrabold text-slate-800 transition hover:bg-slate-100"
+            >
+              {driver.is_online ? (
+                <>
+                  <Radio className="h-3.5 w-3.5 text-emerald-600" />
+                  <span>
+                    {gpsMode === 'real'
+                      ? 'GPS en vivo (45s)'
+                      : 'GPS simulado activo'}
                   </span>
-                )}
-              </>
-            ) : (
-              <>
-                <LocateFixed className="h-3.5 w-3.5 text-slate-500" />
-                <span>GPS en pausa</span>
-              </>
-            )}
-          </button>
+                  {driver.last_location_at && (
+                    <span className="text-slate-500">
+                      · {formatColombiaTime(driver.last_location_at)}
+                    </span>
+                  )}
+                </>
+              ) : (
+                <>
+                  <LocateFixed className="h-3.5 w-3.5 text-slate-500" />
+                  <span>GPS en pausa</span>
+                </>
+              )}
+            </button>
 
-          <button
-            type="button"
-            onClick={() => void handleTestSound()}
-            className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border-2 px-3.5 py-1.5 text-xs font-black transition active:scale-[0.98] ${
-              testingChime
-                ? 'border-emerald-700 bg-emerald-100 text-emerald-950'
-                : 'border-slate-900 bg-white text-slate-950 hover:bg-slate-100'
-            }`}
-          >
-            {testingChime ? (
-              <Volume2 className="h-4 w-4 text-emerald-700 animate-bounce" />
-            ) : (
-              <BellRing className="h-4 w-4 text-emerald-700" />
-            )}
-            <span>Probar timbre</span>
-          </button>
-        </div>
-      </section>
+            <button
+              type="button"
+              onClick={() => void handleTestSound()}
+              className={`inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border-2 px-3.5 py-1.5 text-xs font-black transition active:scale-[0.98] ${
+                testingChime
+                  ? 'border-emerald-700 bg-emerald-100 text-emerald-950'
+                  : 'border-slate-900 bg-white text-slate-950 hover:bg-slate-100'
+              }`}
+            >
+              {testingChime ? (
+                <Volume2 className="h-4 w-4 text-emerald-700 animate-bounce" />
+              ) : (
+                <BellRing className="h-4 w-4 text-emerald-700" />
+              )}
+              <span>Probar timbre</span>
+            </button>
+          </div>
+        </section>
+      )}
 
       {/* ALERTA DE COLISIÓN ATÓMICA ("Este pedido ya fue tomado por otro repartidor") */}
       {collisionAlert && (
@@ -756,6 +800,16 @@ export default function DriverHomePage() {
             onMarkPickedUp={handleMarkPickedUp}
             onMarkDelivered={handleMarkDelivered}
           />
+        ) : isSuspended ? (
+          <div className="rounded-3xl border-2 border-dashed border-red-300 bg-white p-6 text-center space-y-2 shadow-xs">
+            <p className="text-base font-black text-red-950">
+              No hay pedidos visibles mientras tu cuenta esté pausada
+            </p>
+            <p className="text-xs font-bold text-slate-600">
+              En cuanto la central vuelva a habilitar tu perfil, aquí verás los
+              domicilios disponibles en tiempo real.
+            </p>
+          </div>
         ) : (
           <AvailableOrdersView
             driver={driver}
@@ -802,6 +856,7 @@ export default function DriverHomePage() {
                   Activo
                 </span>
               ) : (
+                !isSuspended &&
                 driver.is_online &&
                 availableBadgeCount > 0 && (
                   <span className="rounded-full bg-emerald-600 px-2 py-0.5 text-xs font-black text-white">

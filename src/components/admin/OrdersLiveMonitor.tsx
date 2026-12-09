@@ -360,7 +360,11 @@ export function OrdersLiveMonitor({
 
             const defaultSelectDriver =
               selectedDriversByOrder[order.id] ??
-              (drivers.find((d) => d.is_online && d.id !== order.driver_id)?.id ||
+              (drivers.find(
+                (d) => d.is_active && d.is_online && d.id !== order.driver_id
+              )?.id ||
+                drivers.find((d) => d.is_active && d.id !== order.driver_id)
+                  ?.id ||
                 drivers.find((d) => d.id !== order.driver_id)?.id ||
                 drivers[0]?.id ||
                 '');
@@ -647,7 +651,11 @@ export function OrdersLiveMonitor({
                           <option key={drv.id} value={drv.id}>
                             {drv.full_name}{' '}
                             {drv.vehicle_plate ? `[${drv.vehicle_plate}]` : ''}{' '}
-                            {drv.is_online ? '• Conectado' : '• Offline'}
+                            {!drv.is_active
+                              ? '• Suspendido'
+                              : drv.is_online
+                              ? '• Conectado'
+                              : '• Offline'}
                           </option>
                         ))}
                       </select>

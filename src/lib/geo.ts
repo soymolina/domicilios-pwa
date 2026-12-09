@@ -58,6 +58,7 @@ export function rankNearestAvailableDrivers(
     .filter(
       (profile) =>
         profile.role === 'driver' &&
+        profile.is_active !== false &&
         profile.is_online &&
         profile.last_lat !== null &&
         profile.last_lng !== null &&

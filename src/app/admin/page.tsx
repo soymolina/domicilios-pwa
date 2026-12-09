@@ -130,7 +130,7 @@ export default function AdminCentralPage() {
     inProgressOrders.map((o) => o.driver_id).filter(Boolean) as string[]
   );
   const availableDriversCount = drivers.filter(
-    (d) => d.is_online && !busyDriverIds.has(d.id)
+    (d) => d.is_active && d.is_online && !busyDriverIds.has(d.id)
   ).length;
 
   const overdueCount = pendingOrders.filter(

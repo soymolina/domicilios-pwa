@@ -20,6 +20,7 @@ export interface Profile {
   role: UserRole;
   vehicle_plate: string | null;
   is_online: boolean;
+  is_active: boolean;
   last_lat: number | null;
   last_lng: number | null;
   last_location_at: string | null;

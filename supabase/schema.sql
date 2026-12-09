@@ -20,6 +20,7 @@ CREATE TABLE IF NOT EXISTS public.profiles (
   role text NOT NULL DEFAULT 'driver' CHECK (role IN ('admin', 'driver')),
   vehicle_plate text,
   is_online boolean NOT NULL DEFAULT false,
+  is_active boolean NOT NULL DEFAULT true,
   last_lat double precision,
   last_lng double precision,
   last_location_at timestamptz,
@@ -59,6 +60,40 @@ DROP TRIGGER IF EXISTS on_auth_user_created ON auth.users;
 CREATE TRIGGER on_auth_user_created
   AFTER INSERT ON auth.users
   FOR EACH ROW EXECUTE FUNCTION public.handle_new_user();
+
+-- Trigger de seguridad: solo un administrador puede cambiar role, commission_rate o is_active
+CREATE OR REPLACE FUNCTION public.protect_profile_admin_fields()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+BEGIN
+  IF auth.uid() IS NULL OR public.is_admin() THEN
+    IF NEW.is_active = false THEN
+      NEW.is_online := false;
+    END IF;
+    RETURN NEW;
+  END IF;
+
+  IF NEW.role IS DISTINCT FROM OLD.role
+     OR NEW.commission_rate IS DISTINCT FROM OLD.commission_rate
+     OR NEW.is_active IS DISTINCT FROM OLD.is_active THEN
+    RAISE EXCEPTION 'Solo un administrador puede modificar rol, comisión o estado de la cuenta';
+  END IF;
+
+  IF OLD.is_active = false AND NEW.is_online = true THEN
+    RAISE EXCEPTION 'Tu cuenta está suspendida. Comunícate con la central para habilitarla.';
+  END IF;
+
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_protect_profile_admin_fields ON public.profiles;
+CREATE TRIGGER trg_protect_profile_admin_fields
+  BEFORE UPDATE ON public.profiles
+  FOR EACH ROW EXECUTE FUNCTION public.protect_profile_admin_fields();
 
 -- ============================================================================
 -- 2. TABLA: orders (Pedidos / Domicilios)
@@ -176,8 +211,16 @@ CREATE POLICY "orders_driver_select_pending_or_own"
   FOR SELECT
   TO authenticated
   USING (
-    status = 'pending'
-    OR driver_id = auth.uid()
+    driver_id = auth.uid()
+    OR (
+      status = 'pending'
+      AND EXISTS (
+        SELECT 1
+        FROM public.profiles p
+        WHERE p.id = auth.uid()
+          AND p.is_active = true
+      )
+    )
   );
 
 DROP POLICY IF EXISTS "orders_driver_update_own" ON public.orders;
@@ -226,9 +269,23 @@ SET search_path = public
 AS $$
 DECLARE
   v_order public.orders%ROWTYPE;
+  v_driver_active boolean;
   v_has_valid_offer boolean;
   v_has_other_active_offer boolean;
 BEGIN
+  -- Verificar que el repartidor tenga la cuenta habilitada por la central
+  SELECT is_active
+  INTO v_driver_active
+  FROM public.profiles
+  WHERE id = p_driver_id;
+
+  IF v_driver_active IS NOT TRUE THEN
+    RETURN jsonb_build_object(
+      'success', false,
+      'message', 'Tu cuenta está suspendida por la central. Comunícate para habilitar tu servicio.'
+    );
+  END IF;
+
   -- Bloqueo pesimista a nivel de fila para evitar condición de carrera entre repartidores
   SELECT *
   INTO v_order
