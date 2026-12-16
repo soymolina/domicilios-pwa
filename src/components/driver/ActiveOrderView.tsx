@@ -1,21 +1,16 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React from 'react';
 import {
-  AlertCircle,
   AlertTriangle,
   Banknote,
-  Clock,
   CreditCard,
   ExternalLink,
   FileText,
-  LocateFixed,
   MapPin,
   MessageCircle,
   Navigation,
   Phone,
-  RefreshCw,
-  ShieldCheck,
   Store,
   User,
 } from 'lucide-react';
@@ -27,24 +22,9 @@ import {
   formatColombiaTime,
 } from '@/lib/format';
 import { haversineDistanceKm } from '@/lib/geo';
-import { isDemoMode } from '@/lib/dataService';
-import {
-  evaluateDriverStepGate,
-  formatDistanceMeters,
-  GEOFENCE_RADIUS_METERS,
-} from '@/lib/orderIntegrity';
-import { SlideToConfirm } from '@/components/driver/SlideToConfirm';
 
 interface ActiveOrderViewProps {
   order: Order;
-  actionLoading: boolean;
-  driverLat: number | null;
-  driverLng: number | null;
-  gpsMode: 'checking' | 'real' | 'simulated';
-  gpsAccuracy: number | null;
-  onRefreshGps: () => Promise<void>;
-  onMarkPickedUp: (orderId: string) => Promise<void>;
-  onMarkDelivered: (orderId: string) => Promise<void>;
 }
 
 function getPaymentMethodBadge(method: PaymentMethod): {
@@ -70,125 +50,9 @@ function getPaymentMethodBadge(method: PaymentMethod): {
   }
 }
 
-export function ActiveOrderView({
-  order,
-  actionLoading,
-  driverLat,
-  driverLng,
-  gpsMode,
-  gpsAccuracy,
-  onRefreshGps,
-  onMarkPickedUp,
-  onMarkDelivered,
-}: ActiveOrderViewProps) {
+export function ActiveOrderView({ order }: ActiveOrderViewProps) {
   const isStepPickup = order.status === 'accepted';
   const paymentBadge = getPaymentMethodBadge(order.payment_method);
-  const [clockMs, setClockMs] = useState<number>(() => Date.now());
-  const [refreshingGps, setRefreshingGps] = useState<boolean>(false);
-
-  useEffect(() => {
-    const timer = window.setInterval(() => {
-      setClockMs(Date.now());
-    }, 1000);
-    return () => window.clearInterval(timer);
-  }, []);
-
-  const gate = evaluateDriverStepGate(
-    order,
-    isStepPickup ? 'picked_up' : 'delivered',
-    {
-      driverLat,
-      driverLng,
-      gpsSimulated: gpsMode === 'simulated',
-      gpsChecking: gpsMode === 'checking',
-      nowMs: clockMs,
-      allowSimulatedGps: isDemoMode(),
-    }
-  );
-
-  const handleGpsRefreshClick = async () => {
-    if (refreshingGps) return;
-    setRefreshingGps(true);
-    try {
-      await onRefreshGps();
-    } finally {
-      setRefreshingGps(false);
-    }
-  };
-
-  const renderGeofenceBanner = () => {
-    if (gate.allowed) {
-      return (
-        <div className="rounded-2xl border border-emerald-300 bg-emerald-50 px-3.5 py-2.5 text-xs font-extrabold text-emerald-950 flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2 min-w-0">
-            <ShieldCheck className="h-4 w-4 shrink-0 text-emerald-700" />
-            <span className="leading-snug">
-              {gate.targetHasCoords && gate.distanceMeters !== null
-                ? `En zona de ${isStepPickup ? 'recogida' : 'entrega'} (${formatDistanceMeters(gate.distanceMeters)}${gpsAccuracy !== null ? ` · GPS ±${Math.round(gpsAccuracy)}m` : ''}) · Desliza para confirmar`
-                : `Dirección sin pin exacto · Desliza para confirmar ${isStepPickup ? 'recogida' : 'entrega'}`}
-            </span>
-          </div>
-        </div>
-      );
-    }
-
-    if (gate.blockReason === 'too_fast') {
-      return (
-        <div className="rounded-2xl border border-sky-300 bg-sky-50 px-3.5 py-2.5 text-xs font-extrabold text-sky-950 flex items-center gap-2">
-          <Clock className="h-4 w-4 shrink-0 text-sky-700" />
-          <span className="leading-snug">
-            {gate.distanceMeters !== null
-              ? `En zona (${formatDistanceMeters(gate.distanceMeters)}) · Disponible en ${gate.remainingSeconds}s`
-              : `Tiempo mínimo de seguridad · Disponible en ${gate.remainingSeconds}s`}
-          </span>
-        </div>
-      );
-    }
-
-    const isOut = gate.blockReason === 'out_of_geofence';
-    return (
-      <div
-        role="status"
-        className={`rounded-2xl border-2 px-3.5 py-3 text-xs font-bold space-y-2 ${
-          isOut
-            ? 'border-amber-400 bg-amber-50 text-amber-950'
-            : 'border-red-300 bg-red-50 text-red-950'
-        }`}
-      >
-        <div className="flex items-start justify-between gap-2">
-          <div className="flex items-start gap-2 min-w-0">
-            {isOut ? (
-              <LocateFixed className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
-            ) : (
-              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-red-600" />
-            )}
-            <div className="min-w-0 space-y-0.5">
-              <p className="font-black leading-snug">
-                {isOut && gate.distanceMeters !== null
-                  ? `Estás a ${formatDistanceMeters(gate.distanceMeters)} del punto · Acércate a menos de ${GEOFENCE_RADIUS_METERS} m`
-                  : gate.message}
-              </p>
-              <p className="text-[11px] font-semibold opacity-85 leading-snug">
-                Si ya estás en el sitio y tu GPS falla, avisa a la central.
-              </p>
-            </div>
-          </div>
-
-          <button
-            type="button"
-            disabled={refreshingGps}
-            onClick={() => void handleGpsRefreshClick()}
-            className="inline-flex shrink-0 items-center gap-1 rounded-xl border border-slate-900 bg-white px-2.5 py-1.5 text-[11px] font-black text-slate-900 shadow-2xs hover:bg-slate-100 active:scale-95 disabled:opacity-60 cursor-pointer"
-          >
-            <RefreshCw
-              className={`h-3.5 w-3.5 ${refreshingGps ? 'animate-spin' : ''}`}
-            />
-            <span>Actualizar GPS</span>
-          </button>
-        </div>
-      </div>
-    );
-  };
 
   const pickupNav = buildDefaultMapsNavUrl({
     lat: order.pickup_lat,
@@ -231,7 +95,7 @@ export function ActiveOrderView({
   return (
     <section
       aria-label="Pedido activo en curso"
-      className="space-y-4 pb-6"
+      className="space-y-4 pb-2"
     >
       {/* Indicador de progreso Paso 1 -> Paso 2 */}
       <div className="rounded-2xl border-2 border-slate-900 bg-slate-900 p-3.5 text-white shadow-md">
@@ -404,21 +268,6 @@ export function ActiveOrderView({
                   </a>
                 </div>
               )}
-
-              {/* Acción Principal Paso 1 */}
-              <div className="space-y-2.5">
-                {renderGeofenceBanner()}
-                <SlideToConfirm
-                  key={`${order.id}-picked_up`}
-                  variant="pickup"
-                  label="Desliza si ya recogiste"
-                  loadingLabel="Confirmando recogida..."
-                  lockedLabel={gate.lockedLabel}
-                  disabled={!gate.allowed || actionLoading}
-                  loading={actionLoading}
-                  onConfirm={() => onMarkPickedUp(order.id)}
-                />
-              </div>
             </div>
           ) : (
             /* PASO 2: IR A ENTREGAR */
@@ -512,21 +361,6 @@ export function ActiveOrderView({
                     cliente.
                   </p>
                 )}
-              </div>
-
-              {/* Acción Final Paso 2 */}
-              <div className="space-y-2.5">
-                {renderGeofenceBanner()}
-                <SlideToConfirm
-                  key={`${order.id}-delivered`}
-                  variant="delivery"
-                  label="Desliza para entregar"
-                  loadingLabel="Finalizando entrega..."
-                  lockedLabel={gate.lockedLabel}
-                  disabled={!gate.allowed || actionLoading}
-                  loading={actionLoading}
-                  onConfirm={() => onMarkDelivered(order.id)}
-                />
               </div>
             </div>
           )}

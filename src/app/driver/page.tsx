@@ -9,6 +9,7 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Clock,
   Info,
   KeyRound,
   LocateFixed,
@@ -17,6 +18,7 @@ import {
   Menu,
   Phone,
   Radio,
+  RefreshCw,
   ShieldCheck,
   Wallet,
   X,
@@ -41,6 +43,7 @@ import {
   getDriverActivityMap,
   getInactivityDisconnectConfig,
   getOrders,
+  isDemoMode,
   rejectOrderOffer,
   reportDriverActivity,
   setDriverOnline,
@@ -50,6 +53,10 @@ import {
   updateOrderStatus,
 } from '@/lib/dataService';
 import { DEFAULT_CITY_CENTER, haversineDistanceKm } from '@/lib/geo';
+import {
+  evaluateDriverStepGate,
+  type DriverGateBlockReason,
+} from '@/lib/orderIntegrity';
 import {
   formatCOP,
   formatColombiaTime,
@@ -84,6 +91,7 @@ import {
   type DriverDrawerView,
 } from '@/components/driver/DriverSideDrawer';
 import { IncomingOrderSheet } from '@/components/driver/IncomingOrderSheet';
+import { SlideToConfirm } from '@/components/driver/SlideToConfirm';
 
 const DriverLiveMap = dynamic(
   () => import('@/components/driver/DriverLiveMap'),
@@ -442,6 +450,14 @@ function DriverHomeWorkspace({
 
   const [collisionAlert, setCollisionAlert] = useState<string | null>(null);
   const [feedbackToast, setFeedbackToast] = useState<string | null>(null);
+  const [stepBlockedPopup, setStepBlockedPopup] = useState<{
+    orderId: string;
+    targetStatus: 'picked_up' | 'delivered';
+    blockReason: DriverGateBlockReason | 'server_rejected';
+    title: string;
+    message: string;
+  } | null>(null);
+  const [refreshingPopupGps, setRefreshingPopupGps] = useState<boolean>(false);
   const [measuredSheetHeight, setMeasuredSheetHeight] = useState<number>(0);
 
   const [inactivityConfig, setInactivityConfig] =
@@ -1670,12 +1686,129 @@ function DriverHomeWorkspace({
     };
   };
 
+  const buildBlockedPopup = (
+    orderId: string,
+    targetStatus: 'picked_up' | 'delivered',
+    blockReason: DriverGateBlockReason | 'server_rejected',
+    message: string
+  ) => {
+    let title = 'Aún no puedes confirmar';
+    if (blockReason === 'out_of_geofence') {
+      title =
+        targetStatus === 'picked_up'
+          ? 'Estás lejos del punto de recogida'
+          : 'Estás lejos del punto de entrega';
+    } else if (blockReason === 'gps_required' || blockReason === 'gps_checking') {
+      title = 'Activa tu GPS real';
+    } else if (blockReason === 'too_fast') {
+      title = 'Espera unos segundos';
+    }
+    return {
+      orderId,
+      targetStatus,
+      blockReason,
+      title,
+      message,
+    };
+  };
+
+  const handleRefreshGpsFromPopup = async () => {
+    if (!stepBlockedPopup || refreshingPopupGps) return;
+    const popup = stepBlockedPopup;
+    setRefreshingPopupGps(true);
+    try {
+      const coords = await acquireQuickCoordinates(
+        driver.id,
+        driver.last_lat,
+        driver.last_lng,
+        null
+      );
+      setGpsMode(coords.simulated ? 'simulated' : 'real');
+      const pos: LivePosition = {
+        lat: coords.lat,
+        lng: coords.lng,
+        heading: null,
+        accuracy: null,
+        simulated: coords.simulated,
+        timestampMs: Date.now(),
+      };
+      latestLivePosRef.current = pos;
+      setLivePosition(pos);
+      lastRemotePushRef.current = {
+        lat: coords.lat,
+        lng: coords.lng,
+        atMs: Date.now(),
+      };
+      if (!coords.simulated) {
+        void updateDriverLocation(driver.id, coords.lat, coords.lng)
+          .then((updated) => {
+            setDriverSnapshot(updated);
+          })
+          .catch(() => {
+            // Ignorar
+          });
+      }
+
+      const currentOrder = ordersRef.current.find(
+        (o) => o.id === popup.orderId
+      );
+      if (currentOrder) {
+        const gate = evaluateDriverStepGate(currentOrder, popup.targetStatus, {
+          driverLat: coords.lat,
+          driverLng: coords.lng,
+          gpsSimulated: coords.simulated,
+          nowMs: Date.now(),
+          allowSimulatedGps: isDemoMode(),
+        });
+        if (gate.allowed) {
+          setStepBlockedPopup(null);
+          showToast(
+            '¡Ubicación actualizada! Ya estás en zona, desliza para confirmar.'
+          );
+          return;
+        }
+        setStepBlockedPopup(
+          buildBlockedPopup(
+            popup.orderId,
+            popup.targetStatus,
+            gate.blockReason || 'server_rejected',
+            gate.message
+          )
+        );
+      }
+    } finally {
+      setRefreshingPopupGps(false);
+    }
+  };
+
   const handleMarkPickedUp = async (orderId: string) => {
     if (statusUpdating) return;
     setStatusUpdating(true);
     setCollisionAlert(null);
     try {
       const gps = await resolveFreshStepCoordinates();
+      const currentOrder = ordersRef.current.find((o) => o.id === orderId);
+      if (currentOrder) {
+        const gate = evaluateDriverStepGate(currentOrder, 'picked_up', {
+          driverLat: gps.driverLat,
+          driverLng: gps.driverLng,
+          gpsSimulated: gps.gpsSimulated,
+          nowMs: Date.now(),
+          allowSimulatedGps: isDemoMode(),
+        });
+        if (!gate.allowed) {
+          setStepBlockedPopup(
+            buildBlockedPopup(
+              orderId,
+              'picked_up',
+              gate.blockReason || 'server_rejected',
+              gate.message
+            )
+          );
+          return;
+        }
+      }
+
       const updatedOrder = await updateOrderStatus(orderId, 'picked_up', gps);
       syncSeqRef.current += 1;
       const nextOrders = ordersRef.current.map((o) =>
@@ -1683,14 +1816,17 @@ function DriverHomeWorkspace({
       );
       ordersRef.current = nextOrders;
       setOrders(nextOrders);
+      setStepBlockedPopup(null);
       void playStepSuccessTone();
       showToast('¡Recogida confirmada! Ahora dirígete a entregar.');
       void syncDriverOrdersAndOffers();
     } catch (err) {
-      setCollisionAlert(
+      const errMessage =
         err instanceof Error
           ? err.message
-          : 'No se pudo actualizar el estado del pedido.'
+          : 'No se pudo actualizar el estado del pedido.';
+      setStepBlockedPopup(
+        buildBlockedPopup(orderId, 'picked_up', 'server_rejected', errMessage)
       );
     } finally {
       setStatusUpdating(false);
@@ -1703,6 +1839,28 @@ function DriverHomeWorkspace({
     setCollisionAlert(null);
     try {
       const gps = await resolveFreshStepCoordinates();
+      const currentOrder = ordersRef.current.find((o) => o.id === orderId);
+      if (currentOrder) {
+        const gate = evaluateDriverStepGate(currentOrder, 'delivered', {
+          driverLat: gps.driverLat,
+          driverLng: gps.driverLng,
+          gpsSimulated: gps.gpsSimulated,
+          nowMs: Date.now(),
+          allowSimulatedGps: isDemoMode(),
+        });
+        if (!gate.allowed) {
+          setStepBlockedPopup(
+            buildBlockedPopup(
+              orderId,
+              'delivered',
+              gate.blockReason || 'server_rejected',
+              gate.message
+            )
+          );
+          return;
+        }
+      }
+
       const updatedOrder = await updateOrderStatus(orderId, 'delivered', gps);
       syncSeqRef.current += 1;
       const nextOrders = ordersRef.current.map((o) =>
@@ -1712,14 +1870,17 @@ function DriverHomeWorkspace({
       setOrders(nextOrders);
       setPendingStartOrderId(null);
       setActiveSheetCollapsed(false);
+      setStepBlockedPopup(null);
       void playStepSuccessTone();
       showToast('¡Pedido entregado! Ya estás libre para nuevos domicilios.');
       void syncDriverOrdersAndOffers();
     } catch (err) {
-      setCollisionAlert(
+      const errMessage =
         err instanceof Error
           ? err.message
-          : 'No se pudo marcar el pedido como entregado.'
+          : 'No se pudo marcar el pedido como entregado.';
+      setStepBlockedPopup(
+        buildBlockedPopup(orderId, 'delivered', 'server_rejected', errMessage)
       );
     } finally {
       setStatusUpdating(false);
@@ -2194,19 +2355,38 @@ function DriverHomeWorkspace({
                 </div>
 
                 {!activeSheetCollapsed && (
-                  <div className="max-h-[60dvh] overflow-y-auto px-4 pt-3 pb-4">
-                    <ActiveOrderView
-                      order={activeOrder}
-                      actionLoading={statusUpdating}
-                      driverLat={currentDriverLat}
-                      driverLng={currentDriverLng}
-                      gpsMode={gpsMode}
-                      gpsAccuracy={livePosition?.accuracy ?? null}
-                      onRefreshGps={handleManualGpsRefresh}
-                      onMarkPickedUp={handleMarkPickedUp}
-                      onMarkDelivered={handleMarkDelivered}
-                    />
-                  </div>
+                  <>
+                    <div className="max-h-[48dvh] overflow-y-auto px-4 pt-3 pb-2">
+                      <ActiveOrderView order={activeOrder} />
+                    </div>
+                    <div className="border-t border-slate-200 bg-white px-4 pt-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
+                      <SlideToConfirm
+                        key={`${activeOrder.id}-${activeOrder.status}`}
+                        variant={
+                          activeOrder.status === 'accepted'
+                            ? 'pickup'
+                            : 'delivery'
+                        }
+                        label={
+                          activeOrder.status === 'accepted'
+                            ? 'Desliza si ya recogiste'
+                            : 'Desliza para entregar'
+                        }
+                        loadingLabel={
+                          activeOrder.status === 'accepted'
+                            ? 'Confirmando recogida...'
+                            : 'Finalizando entrega...'
+                        }
+                        disabled={false}
+                        loading={statusUpdating}
+                        onConfirm={() =>
+                          activeOrder.status === 'accepted'
+                            ? handleMarkPickedUp(activeOrder.id)
+                            : handleMarkDelivered(activeOrder.id)
+                        }
+                      />
+                    </div>
+                  </>
                 )}
               </div>
             ) : showManualOfferSheet && visiblePromptOrder && presentedPrompt ? (
@@ -2368,6 +2548,76 @@ function DriverHomeWorkspace({
         open={showPasswordModal}
         onClose={() => setShowPasswordModal(false)}
       />
+
+      {/* Pop-up emergente cuando el repartidor desliza lejos o antes de tiempo */}
+      {stepBlockedPopup && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="step-blocked-popup-title"
+          onClick={() => setStepBlockedPopup(null)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-5 backdrop-blur-[2px]"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-sm rounded-3xl border border-slate-200 bg-white p-5 text-center shadow-2xl space-y-4"
+          >
+            <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-full bg-amber-100 text-amber-700">
+              {stepBlockedPopup.blockReason === 'too_fast' ? (
+                <Clock className="h-7 w-7 text-sky-700" />
+              ) : (
+                <LocateFixed className="h-7 w-7 text-amber-700" />
+              )}
+            </div>
+
+            <div className="space-y-1.5">
+              <h3
+                id="step-blocked-popup-title"
+                className="text-lg font-black text-slate-950"
+              >
+                {stepBlockedPopup.title}
+              </h3>
+              <p className="text-sm font-bold leading-relaxed text-slate-700">
+                {stepBlockedPopup.message}
+              </p>
+              <p className="pt-1 text-xs font-semibold text-slate-500">
+                Si ya estás en el sitio y tu GPS falla, actualiza tu GPS o
+                avisa a la central.
+              </p>
+            </div>
+
+            <div className="flex flex-col gap-2 pt-1">
+              {stepBlockedPopup.blockReason !== 'too_fast' && (
+                <button
+                  type="button"
+                  disabled={refreshingPopupGps}
+                  onClick={() => void handleRefreshGpsFromPopup()}
+                  className="inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-2xl border-2 border-slate-300 bg-slate-50 px-4 py-2.5 text-sm font-black text-slate-900 hover:bg-slate-100 active:scale-[0.98] disabled:opacity-60 cursor-pointer"
+                >
+                  <RefreshCw
+                    className={`h-4 w-4 ${
+                      refreshingPopupGps ? 'animate-spin' : ''
+                    }`}
+                  />
+                  <span>
+                    {refreshingPopupGps
+                      ? 'Actualizando GPS...'
+                      : 'Actualizar GPS'}
+                  </span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => setStepBlockedPopup(null)}
+                className="inline-flex min-h-[50px] w-full items-center justify-center rounded-2xl bg-slate-950 px-4 py-3 text-base font-black text-white shadow-sm hover:bg-slate-800 active:scale-[0.98] cursor-pointer"
+              >
+                Entendido
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
