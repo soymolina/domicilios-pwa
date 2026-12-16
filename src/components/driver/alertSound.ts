@@ -246,8 +246,127 @@ function triggerAlertVibration(): void {
   }
 }
 
+let loopSessionId = 0;
+let loopTimerId: number | null = null;
+let activeCustomAudio: HTMLAudioElement | null = null;
+
+function stopActiveCustomAudio(): void {
+  if (!activeCustomAudio) return;
+  try {
+    activeCustomAudio.onended = null;
+    activeCustomAudio.onerror = null;
+    activeCustomAudio.pause();
+    activeCustomAudio.currentTime = 0;
+  } catch {
+    // Ignorar error al detener audio
+  }
+  activeCustomAudio = null;
+}
+
 /**
- * Reproduce la alerta configurada (audio propio de la central o tono Web Audio),
+ * Detiene inmediatamente el bucle de alerta de nuevo pedido y silencia cualquier audio en curso.
+ */
+export function stopNewOrderAlertLoop(): void {
+  loopSessionId += 1;
+  if (typeof window !== 'undefined' && loopTimerId !== null) {
+    window.clearTimeout(loopTimerId);
+    loopTimerId = null;
+  }
+  stopActiveCustomAudio();
+
+  if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+    const navWithActivation = navigator as Navigator & {
+      userActivation?: { hasBeenActive?: boolean };
+    };
+    if (
+      !navWithActivation.userActivation ||
+      navWithActivation.userActivation.hasBeenActive
+    ) {
+      try {
+        navigator.vibrate(0);
+      } catch {
+        // Ignorar
+      }
+    }
+  }
+}
+
+/**
+ * Inicia la reproducción en bucle continuo de la alerta de nuevo pedido
+ * hasta que se llame a stopNewOrderAlertLoop().
+ */
+export function startNewOrderAlertLoop(
+  overrideConfig?: AlertSoundConfig
+): void {
+  if (typeof window === 'undefined') return;
+
+  stopNewOrderAlertLoop();
+  const mySessionId = loopSessionId;
+
+  const scheduleNextCycle = (delayMs: number) => {
+    if (mySessionId !== loopSessionId) return;
+    loopTimerId = window.setTimeout(() => {
+      loopTimerId = null;
+      void runCycle();
+    }, delayMs);
+  };
+
+  const runSynthCycle = async (
+    preset: Exclude<AlertSoundPreset, 'custom_audio'>,
+    vol: number
+  ) => {
+    if (mySessionId !== loopSessionId) return;
+    triggerAlertVibration();
+    await playSynthesizedPreset(preset, vol);
+    scheduleNextCycle(1750);
+  };
+
+  const runCycle = async () => {
+    if (mySessionId !== loopSessionId) return;
+
+    const cfg = overrideConfig ?? activeSoundConfig;
+    const vol = Math.min(1, Math.max(0.3, Number(cfg.volume) || 0.9));
+
+    if (cfg.preset === 'custom_audio' && cfg.custom_audio_data_url) {
+      stopActiveCustomAudio();
+      try {
+        const audio = new Audio(cfg.custom_audio_data_url);
+        audio.volume = vol;
+        activeCustomAudio = audio;
+        triggerAlertVibration();
+
+        audio.onended = () => {
+          if (activeCustomAudio === audio) {
+            activeCustomAudio = null;
+          }
+          scheduleNextCycle(500);
+        };
+        audio.onerror = () => {
+          if (activeCustomAudio === audio) {
+            activeCustomAudio = null;
+          }
+          void runSynthCycle('classic_bell', vol);
+        };
+
+        await audio.play();
+        return;
+      } catch {
+        stopActiveCustomAudio();
+        await runSynthCycle('classic_bell', vol);
+        return;
+      }
+    }
+
+    const synthPreset: Exclude<AlertSoundPreset, 'custom_audio'> =
+      cfg.preset === 'custom_audio' ? 'classic_bell' : cfg.preset;
+    await runSynthCycle(synthPreset, vol);
+  };
+
+  void runCycle();
+}
+
+/**
+ * Reproduce la alerta configurada una sola vez (audio propio de la central o tono Web Audio),
  * con respaldo automático al timbre clásico si el archivo falla o el navegador lo bloquea.
  */
 export async function playNewOrderAlert(

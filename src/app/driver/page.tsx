@@ -55,9 +55,10 @@ import {
 import { useDriverSession } from '@/components/driver/DriverSessionContext';
 import {
   playConnectionTone,
-  playNewOrderAlert,
   playStepSuccessTone,
   setActiveAlertSoundConfig,
+  startNewOrderAlertLoop,
+  stopNewOrderAlertLoop,
   unlockAudioContext,
 } from '@/components/driver/alertSound';
 import { ActiveOrderView } from '@/components/driver/ActiveOrderView';
@@ -449,7 +450,6 @@ function DriverHomeWorkspace({
           return;
         }
 
-        void playNewOrderAlert();
         void notifyNewOrderOnDevice(
           `¡Pedido autoaceptado ${order.order_code}!`,
           `${formatCOP(order.delivery_fee)} · Toca Comenzar para ir a recoger.`
@@ -604,7 +604,6 @@ function DriverHomeWorkspace({
       const alertKey = `${candidateOrder.id}:${Math.floor(now / REJECT_COOLDOWN_MS)}`;
       if (!alertedPromptKeysRef.current.has(alertKey)) {
         alertedPromptKeysRef.current.add(alertKey);
-        void playNewOrderAlert();
         void notifyNewOrderOnDevice(
           nextOffer
             ? `¡Oferta cercana ${candidateOrder.order_code}!`
@@ -803,6 +802,19 @@ function DriverHomeWorkspace({
   );
   const showManualOfferSheet = Boolean(visiblePromptOrder && presentedPrompt);
   const focusOrder = activeOrder ?? visiblePromptOrder ?? null;
+  const shouldLoopOrderAlert = showAutoAssignedSheet || showManualOfferSheet;
+
+  useEffect(() => {
+    if (!shouldLoopOrderAlert) {
+      stopNewOrderAlertLoop();
+      return;
+    }
+
+    startNewOrderAlertLoop();
+    return () => {
+      stopNewOrderAlertLoop();
+    };
+  }, [shouldLoopOrderAlert]);
 
   const coolingDownPendingCount =
     freePendingOrders.length - visibleFreeOrders.length;
@@ -985,6 +997,7 @@ function DriverHomeWorkspace({
 
   const handleAcceptManualOffer = async (orderId: string) => {
     if (busyOrderIdRef.current) return;
+    stopNewOrderAlertLoop();
     updateBusyOrderId(orderId);
     setCollisionAlert(null);
 
@@ -1023,6 +1036,7 @@ function DriverHomeWorkspace({
     offerId: string | null
   ) => {
     if (busyOrderIdRef.current) return;
+    stopNewOrderAlertLoop();
     updateBusyOrderId(orderId);
     try {
       const now = Date.now();
@@ -1472,7 +1486,11 @@ function DriverHomeWorkspace({
                 order={activeOrder}
                 driverLat={currentDriverLat}
                 driverLng={currentDriverLng}
-                onStart={() => setPendingStartOrderId(null)}
+                onStart={() => {
+                  stopNewOrderAlertLoop();
+                  void playStepSuccessTone();
+                  setPendingStartOrderId(null);
+                }}
               />
             ) : activeOrder ? (
               <div className="rounded-t-[28px] border-t border-slate-200 bg-white shadow-[0_-12px_36px_rgba(15,23,42,0.22)]">
