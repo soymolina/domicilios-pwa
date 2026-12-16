@@ -135,3 +135,20 @@ export interface AlertSoundConfig {
   volume: number;
   updated_at: string;
 }
+
+export type DriverDisconnectReason = 'inactivity' | 'manual_admin';
+
+export interface InactivityDisconnectConfig {
+  auto_enabled: boolean;
+  timeout_minutes: number;
+  updated_at: string;
+}
+
+export interface DriverActivityRecord {
+  online_since: string | null;
+  disconnected_at: string | null;
+  disconnect_reason: DriverDisconnectReason | null;
+  disconnect_message: string | null;
+}
+
+export type DriverActivityMap = Record<string, DriverActivityRecord>;

@@ -1,69 +1,152 @@
 import { NextResponse } from 'next/server';
-import { createClient } from '@supabase/supabase-js';
+import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+
+type VerifyAdminResult =
+  | { ok: true; adminClient: SupabaseClient; callerId: string }
+  | { ok: false; errorResponse: NextResponse };
+
+async function verifyAdminRequest(request: Request): Promise<VerifyAdminResult> {
+  const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL?.trim() || '';
+  const supabaseAnonKey =
+    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY?.trim() || '';
+  const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim() || '';
+
+  if (!supabaseUrl || !supabaseAnonKey) {
+    return {
+      ok: false,
+      errorResponse: NextResponse.json(
+        { error: 'Supabase no está configurado en el servidor.' },
+        { status: 500 }
+      ),
+    };
+  }
+
+  if (!serviceRoleKey) {
+    return {
+      ok: false,
+      errorResponse: NextResponse.json(
+        {
+          error:
+            'Falta configurar SUPABASE_SERVICE_ROLE_KEY en Vercel (la Secret key de Supabase) para gestionar cuentas desde el panel.',
+        },
+        { status: 500 }
+      ),
+    };
+  }
+
+  const authHeader = request.headers.get('authorization') || '';
+  const token = authHeader.replace(/^Bearer\s+/i, '').trim();
+  if (!token) {
+    return {
+      ok: false,
+      errorResponse: NextResponse.json(
+        { error: 'Sesión no autorizada.' },
+        { status: 401 }
+      ),
+    };
+  }
+
+  const anonClient = createClient(supabaseUrl, supabaseAnonKey, {
+    auth: { persistSession: false, autoRefreshToken: false },
+  });
+  const { data: userData, error: userErr } = await anonClient.auth.getUser(
+    token
+  );
+  if (userErr || !userData.user) {
+    return {
+      ok: false,
+      errorResponse: NextResponse.json(
+        { error: 'Tu sesión expiró. Vuelve a iniciar sesión.' },
+        { status: 401 }
+      ),
+    };
+  }
+
+  const adminClient = createClient(supabaseUrl, serviceRoleKey, {
+    auth: { persistSession: false, autoRefreshToken: false },
+  });
+
+  // Verificar que quien solicita es administrador activo
+  const { data: callerProfile, error: callerErr } = await adminClient
+    .from('profiles')
+    .select('role, is_active')
+    .eq('id', userData.user.id)
+    .maybeSingle();
+
+  if (
+    callerErr ||
+    callerProfile?.role !== 'admin' ||
+    callerProfile?.is_active === false
+  ) {
+    return {
+      ok: false,
+      errorResponse: NextResponse.json(
+        { error: 'Solo los administradores activos pueden gestionar usuarios.' },
+        { status: 403 }
+      ),
+    };
+  }
+
+  return { ok: true, adminClient, callerId: userData.user.id };
+}
+
+export async function GET(request: Request) {
+  try {
+    const verified = await verifyAdminRequest(request);
+    if (!verified.ok) {
+      return verified.errorResponse;
+    }
+
+    const { adminClient } = verified;
+    const emailsById: Record<string, string> = {};
+
+    for (let page = 1; page <= 5; page += 1) {
+      const { data, error } = await adminClient.auth.admin.listUsers({
+        page,
+        perPage: 1000,
+      });
+
+      if (error) {
+        return NextResponse.json(
+          { error: error.message || 'No fue posible consultar correos.' },
+          { status: 500 }
+        );
+      }
+
+      const users = data?.users || [];
+      for (const user of users) {
+        if (user.id && user.email) {
+          emailsById[user.id] = user.email;
+        }
+      }
+
+      if (users.length < 1000) {
+        break;
+      }
+    }
+
+    return NextResponse.json({ emailsById });
+  } catch (err) {
+    return NextResponse.json(
+      {
+        error:
+          err instanceof Error
+            ? err.message
+            : 'Error inesperado al consultar correos.',
+      },
+      { status: 500 }
+    );
+  }
+}
 
 export async function POST(request: Request) {
   try {
-    const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL?.trim() || '';
-    const supabaseAnonKey =
-      process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY?.trim() || '';
-    const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim() || '';
-
-    if (!supabaseUrl || !supabaseAnonKey) {
-      return NextResponse.json(
-        { error: 'Supabase no está configurado en el servidor.' },
-        { status: 500 }
-      );
+    const verified = await verifyAdminRequest(request);
+    if (!verified.ok) {
+      return verified.errorResponse;
     }
 
-    if (!serviceRoleKey) {
-      return NextResponse.json(
-        {
-          error:
-            'Falta configurar SUPABASE_SERVICE_ROLE_KEY en Vercel (la Secret key de Supabase) para crear cuentas desde el panel.',
-        },
-        { status: 500 }
-      );
-    }
-
-    const authHeader = request.headers.get('authorization') || '';
-    const token = authHeader.replace(/^Bearer\s+/i, '').trim();
-    if (!token) {
-      return NextResponse.json(
-        { error: 'Sesión no autorizada.' },
-        { status: 401 }
-      );
-    }
-
-    const anonClient = createClient(supabaseUrl, supabaseAnonKey, {
-      auth: { persistSession: false, autoRefreshToken: false },
-    });
-    const { data: userData, error: userErr } = await anonClient.auth.getUser(
-      token
-    );
-    if (userErr || !userData.user) {
-      return NextResponse.json(
-        { error: 'Tu sesión expiró. Vuelve a iniciar sesión.' },
-        { status: 401 }
-      );
-    }
-
-    const adminClient = createClient(supabaseUrl, serviceRoleKey, {
-      auth: { persistSession: false, autoRefreshToken: false },
-    });
-
-    // Verificar que quien solicita es administrador
-    const { data: callerProfile, error: callerErr } = await adminClient
-      .from('profiles')
-      .select('role')
-      .eq('id', userData.user.id)
-      .maybeSingle();
-
-    if (callerErr || callerProfile?.role !== 'admin') {
-      return NextResponse.json(
-        { error: 'Solo los administradores pueden registrar usuarios.' },
-        { status: 403 }
-      );
-    }
+    const { adminClient } = verified;
 
     const body = (await request.json()) as {
       role?: 'driver' | 'admin';
@@ -185,6 +268,120 @@ export async function POST(request: Request) {
           err instanceof Error
             ? err.message
             : 'Error inesperado al registrar el usuario.',
+      },
+      { status: 500 }
+    );
+  }
+}
+
+export async function PATCH(request: Request) {
+  try {
+    const verified = await verifyAdminRequest(request);
+    if (!verified.ok) {
+      return verified.errorResponse;
+    }
+
+    const { adminClient } = verified;
+
+    const body = (await request.json()) as {
+      driverId?: string;
+      email?: string;
+      password?: string;
+    };
+
+    const driverId = body.driverId?.trim() || '';
+    if (!driverId) {
+      return NextResponse.json(
+        { error: 'Falta identificar el repartidor.' },
+        { status: 400 }
+      );
+    }
+
+    const { data: targetProfile, error: targetErr } = await adminClient
+      .from('profiles')
+      .select('id, role')
+      .eq('id', driverId)
+      .maybeSingle();
+
+    if (targetErr || !targetProfile) {
+      return NextResponse.json(
+        { error: 'Repartidor no encontrado.' },
+        { status: 404 }
+      );
+    }
+
+    if (targetProfile.role !== 'driver') {
+      return NextResponse.json(
+        { error: 'Solo se pueden editar credenciales de repartidores aquí.' },
+        { status: 403 }
+      );
+    }
+
+    const hasEmail = typeof body.email === 'string' && body.email.trim().length > 0;
+    const hasPassword =
+      typeof body.password === 'string' && body.password.length > 0;
+
+    if (!hasEmail && !hasPassword) {
+      return NextResponse.json(
+        { error: 'Indica un nuevo correo o una nueva contraseña.' },
+        { status: 400 }
+      );
+    }
+
+    const updatePayload: {
+      email?: string;
+      email_confirm?: boolean;
+      password?: string;
+    } = {};
+
+    if (hasEmail) {
+      const cleanEmail = body.email!.trim().toLowerCase();
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+        return NextResponse.json(
+          { error: 'Ingresa un correo electrónico válido.' },
+          { status: 400 }
+        );
+      }
+      updatePayload.email = cleanEmail;
+      updatePayload.email_confirm = true;
+    }
+
+    if (hasPassword) {
+      if (body.password!.length < 6) {
+        return NextResponse.json(
+          { error: 'La nueva contraseña debe tener al menos 6 caracteres.' },
+          { status: 400 }
+        );
+      }
+      updatePayload.password = body.password!;
+    }
+
+    const { data: updatedAuth, error: updateErr } =
+      await adminClient.auth.admin.updateUserById(driverId, updatePayload);
+
+    if (updateErr || !updatedAuth.user) {
+      return NextResponse.json(
+        {
+          error:
+            updateErr?.message ||
+            'No fue posible actualizar las credenciales del repartidor.',
+        },
+        { status: 400 }
+      );
+    }
+
+    return NextResponse.json({
+      ok: true,
+      driverId,
+      email: updatedAuth.user.email ?? null,
+    });
+  } catch (err) {
+    return NextResponse.json(
+      {
+        error:
+          err instanceof Error
+            ? err.message
+            : 'Error inesperado al actualizar credenciales.',
       },
       { status: 500 }
     );

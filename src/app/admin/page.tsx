@@ -14,16 +14,26 @@ import {
 } from 'lucide-react';
 import type {
   DispatchAlert,
+  DriverActivityMap,
+  DriverDisconnectReason,
+  InactivityDisconnectConfig,
   Order,
   OrderOffer,
   Profile,
 } from '@/types/database';
 import {
+  checkAndDisconnectInactiveDrivers,
+  DEFAULT_INACTIVITY_CONFIG,
+  disconnectDriverByAdmin,
   dismissDispatchAlert,
   getDispatchAlerts,
+  getDriverActivityMap,
+  getDriverEmailsForAdmin,
   getDrivers,
+  getInactivityDisconnectConfig,
   getOffers,
   getOrders,
+  saveInactivityDisconnectConfig,
   subscribeRealtime,
   tickNearestOffers,
 } from '@/lib/dataService';
@@ -42,43 +52,80 @@ export default function AdminCentralPage() {
   const [drivers, setDrivers] = useState<Profile[]>([]);
   const [offers, setOffers] = useState<OrderOffer[]>([]);
   const [alerts, setAlerts] = useState<DispatchAlert[]>([]);
+  const [inactivityConfig, setInactivityConfig] =
+    useState<InactivityDisconnectConfig>(() => ({ ...DEFAULT_INACTIVITY_CONFIG }));
+  const [activityMap, setActivityMap] = useState<DriverActivityMap>({});
+  const [driverEmailsById, setDriverEmailsById] = useState<
+    Record<string, string>
+  >({});
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
 
+  const refreshDriverEmails = useCallback(async () => {
+    const emails = await getDriverEmailsForAdmin();
+    if (Object.keys(emails).length > 0) {
+      setDriverEmailsById(emails);
+    }
+  }, []);
+
   const loadAll = useCallback(async () => {
-    const [ordersList, driversList, offersList, alertsList] = await Promise.all([
-      getOrders(),
-      getDrivers(),
-      getOffers(),
-      getDispatchAlerts(),
-    ]);
+    const [ordersList, driversList, offersList, alertsList, cfg, actMap] =
+      await Promise.all([
+        getOrders(),
+        getDrivers(),
+        getOffers(),
+        getDispatchAlerts(),
+        getInactivityDisconnectConfig(),
+        getDriverActivityMap(),
+      ]);
     setOrders(ordersList);
     setDrivers(driversList);
     setOffers(offersList);
     setAlerts(alertsList);
+    setInactivityConfig(cfg);
+    setActivityMap(actMap);
   }, []);
 
   useEffect(() => {
     let active = true;
+    let inactivityCheckBusy = false;
 
     Promise.all([
       getOrders(),
       getDrivers(),
       getOffers(),
       getDispatchAlerts(),
-    ]).then(([ordersList, driversList, offersList, alertsList]) => {
-      if (!active) return;
-      setOrders(ordersList);
-      setDrivers(driversList);
-      setOffers(offersList);
-      setAlerts(alertsList);
-    });
+      getInactivityDisconnectConfig(),
+      getDriverActivityMap(),
+      getDriverEmailsForAdmin(),
+    ]).then(
+      ([
+        ordersList,
+        driversList,
+        offersList,
+        alertsList,
+        cfg,
+        actMap,
+        emails,
+      ]) => {
+        if (!active) return;
+        setOrders(ordersList);
+        setDrivers(driversList);
+        setOffers(offersList);
+        setAlerts(alertsList);
+        setInactivityConfig(cfg);
+        setActivityMap(actMap);
+        if (Object.keys(emails).length > 0) {
+          setDriverEmailsById(emails);
+        }
+      }
+    );
 
     const unsubscribe = subscribeRealtime(() => {
       if (!active) return;
       void loadAll();
     });
 
-    // Motor periódico cada 2s para expirar/rotar ofertas de 25s en modo "El más cercano"
+    // Motor periódico cada 2s para expirar/rotar ofertas en modo "El más cercano"
     const dispatchTickInterval = window.setInterval(() => {
       if (!active) return;
       tickNearestOffers()
@@ -92,7 +139,27 @@ export default function AdminCentralPage() {
         });
     }, 2000);
 
-    // Reloj de 1s para contadores en tiempo real (espera >= 120s y ventana 25s)
+    // Chequeo automático de repartidores inactivos (2h sin tomar pedidos) cada 30s
+    const inactivityInterval = window.setInterval(() => {
+      if (!active || inactivityCheckBusy) return;
+      inactivityCheckBusy = true;
+      void checkAndDisconnectInactiveDrivers('auto')
+        .then((res) => {
+          if (!active) return;
+          setActivityMap(res.activityMap);
+          if (res.count > 0) {
+            void loadAll();
+          }
+        })
+        .catch(() => {
+          // Ignorar errores transitorios
+        })
+        .finally(() => {
+          inactivityCheckBusy = false;
+        });
+    }, 30_000);
+
+    // Reloj de 1s para contadores en tiempo real (espera >= 120s, ventana 30s e inactividad)
     const clockInterval = window.setInterval(() => {
       if (!active) return;
       setNowMs(Date.now());
@@ -102,6 +169,7 @@ export default function AdminCentralPage() {
       active = false;
       unsubscribe();
       window.clearInterval(dispatchTickInterval);
+      window.clearInterval(inactivityInterval);
       window.clearInterval(clockInterval);
     };
   }, [loadAll]);
@@ -109,6 +177,43 @@ export default function AdminCentralPage() {
   const handleDismissAlert = async (alertId: string) => {
     await dismissDispatchAlert(alertId);
     await loadAll();
+  };
+
+  const handleToggleAutoInactivity = async () => {
+    const saved = await saveInactivityDisconnectConfig({
+      auto_enabled: !inactivityConfig.auto_enabled,
+      timeout_minutes: inactivityConfig.timeout_minutes,
+    });
+    setInactivityConfig(saved);
+  };
+
+  const handleDisconnectDriver = async (
+    driverId: string,
+    reason: DriverDisconnectReason = 'manual_admin'
+  ) => {
+    await disconnectDriverByAdmin(driverId, reason);
+    await loadAll();
+  };
+
+  const handleDisconnectInactiveBatch = async (): Promise<number> => {
+    const res = await checkAndDisconnectInactiveDrivers('manual_batch');
+    setActivityMap(res.activityMap);
+    await loadAll();
+    return res.count;
+  };
+
+  const handleCredentialsUpdated = (updated: {
+    driverId: string;
+    email: string | null;
+  }) => {
+    if (updated.email) {
+      setDriverEmailsById((prev) => ({
+        ...prev,
+        [updated.driverId]: updated.email as string,
+      }));
+    }
+    void loadAll();
+    void refreshDriverEmails();
   };
 
   const todayKey = getTodayColombiaDateKey();
@@ -288,7 +393,18 @@ export default function AdminCentralPage() {
           <DriversRealtimePanel
             drivers={drivers}
             orders={orders}
-            onChanged={() => void loadAll()}
+            nowMs={nowMs}
+            inactivityConfig={inactivityConfig}
+            activityMap={activityMap}
+            driverEmailsById={driverEmailsById}
+            onToggleAutoInactivity={handleToggleAutoInactivity}
+            onDisconnectDriver={handleDisconnectDriver}
+            onDisconnectInactiveBatch={handleDisconnectInactiveBatch}
+            onCredentialsUpdated={handleCredentialsUpdated}
+            onChanged={() => {
+              void loadAll();
+              void refreshDriverEmails();
+            }}
           />
         </div>
       </div>

@@ -420,6 +420,59 @@ export async function notifyNewOrderOnDevice(
   }
 }
 
+export async function notifyDriverDisconnectedOnDevice(
+  title: string,
+  body: string
+): Promise<void> {
+  if (typeof window === 'undefined') return;
+
+  if (isCapacitorNative()) {
+    try {
+      await ensureAndroidNotificationChannel();
+      await LocalNotifications.schedule({
+        notifications: [
+          {
+            id: Math.max(1, Math.floor((Date.now() + 7) % 2_000_000_000)),
+            title,
+            body,
+            channelId: ORDERS_NOTIFICATION_CHANNEL_ID,
+            schedule: { at: new Date(Date.now() + 150) },
+          },
+        ],
+      });
+    } catch {
+      // Ignorar si no hay permiso de notificaciones
+    }
+    return;
+  }
+
+  if ('Notification' in window && Notification.permission === 'granted') {
+    try {
+      new Notification(title, {
+        body,
+        icon: '/icon-192.png',
+      });
+    } catch {
+      if (
+        typeof navigator !== 'undefined' &&
+        'serviceWorker' in navigator &&
+        navigator.serviceWorker
+      ) {
+        void navigator.serviceWorker.ready
+          .then((reg) =>
+            reg.showNotification(title, {
+              body,
+              icon: '/icon-192.png',
+            })
+          )
+          .catch(() => {
+            // Ignorar si el navegador bloquea notificaciones en primer plano
+          });
+      }
+    }
+  }
+}
+
 export async function acquireScreenWakeLock(): Promise<() => void> {
   if (typeof navigator === 'undefined' || typeof document === 'undefined') {
     return () => {};

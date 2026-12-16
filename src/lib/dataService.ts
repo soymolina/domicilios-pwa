@@ -6,7 +6,11 @@ import type {
   CreateDriverInput,
   CreateOrderInput,
   DispatchAlert,
+  DriverActivityMap,
+  DriverActivityRecord,
   DriverDailySummary,
+  DriverDisconnectReason,
+  InactivityDisconnectConfig,
   Order,
   OrderOffer,
   Profile,
@@ -25,6 +29,8 @@ const DEMO_DB_STORAGE_KEY = 'domicentral_demo_db_v1';
 const DEMO_TAB_SESSION_KEY = 'domicentral_demo_tab_session_v1';
 const DEMO_LAST_SESSION_KEY = 'domicentral_demo_last_session_v1';
 const ALERT_SOUND_STORAGE_KEY = 'nexa_alert_sound_config_v1';
+const INACTIVITY_CONFIG_STORAGE_KEY = 'nexa_inactivity_config_v1';
+const DRIVER_ACTIVITY_STORAGE_KEY = 'nexa_driver_activity_v1';
 const BROADCAST_CHANNEL_NAME = 'domicilios_realtime_v1';
 const OFFER_WINDOW_MS = 30_000;
 
@@ -41,6 +47,12 @@ export const DEFAULT_ALERT_SOUND_CONFIG: AlertSoundConfig = {
   custom_audio_data_url: null,
   custom_audio_name: null,
   volume: 0.9,
+  updated_at: '2026-01-01T00:00:00.000Z',
+};
+
+export const DEFAULT_INACTIVITY_CONFIG: InactivityDisconnectConfig = {
+  auto_enabled: true,
+  timeout_minutes: 120,
   updated_at: '2026-01-01T00:00:00.000Z',
 };
 
@@ -132,7 +144,9 @@ function ensureStorageListener(): void {
   window.addEventListener('storage', (event) => {
     if (
       event.key === DEMO_DB_STORAGE_KEY ||
-      event.key === ALERT_SOUND_STORAGE_KEY
+      event.key === ALERT_SOUND_STORAGE_KEY ||
+      event.key === INACTIVITY_CONFIG_STORAGE_KEY ||
+      event.key === DRIVER_ACTIVITY_STORAGE_KEY
     ) {
       localSubscribers.forEach((cb) => cb());
     }
@@ -1743,6 +1757,704 @@ export async function saveAlertSoundConfig(
   writeCachedAlertSoundConfig(normalized);
   notifyRealtimeSubscribers();
   return normalized;
+}
+
+let memoryInactivityConfig: InactivityDisconnectConfig | null = null;
+let memoryDriverActivityMap: DriverActivityMap | null = null;
+
+function normalizeInactivityConfig(
+  raw?: Partial<InactivityDisconnectConfig> | null,
+  updatedAt?: string | null
+): InactivityDisconnectConfig {
+  const rawMinutes = Number(raw?.timeout_minutes ?? 120);
+  const timeoutMinutes = Number.isFinite(rawMinutes)
+    ? Math.min(720, Math.max(5, Math.round(rawMinutes)))
+    : 120;
+  return {
+    auto_enabled: raw?.auto_enabled !== false,
+    timeout_minutes: timeoutMinutes,
+    updated_at:
+      updatedAt || raw?.updated_at || DEFAULT_INACTIVITY_CONFIG.updated_at,
+  };
+}
+
+function readCachedInactivityConfig(): InactivityDisconnectConfig | null {
+  if (typeof window === 'undefined') return memoryInactivityConfig;
+  try {
+    const raw = window.localStorage.getItem(INACTIVITY_CONFIG_STORAGE_KEY);
+    if (!raw) return memoryInactivityConfig;
+    const parsed = JSON.parse(raw) as Partial<InactivityDisconnectConfig>;
+    const normalized = normalizeInactivityConfig(parsed);
+    memoryInactivityConfig = normalized;
+    return normalized;
+  } catch {
+    return memoryInactivityConfig;
+  }
+}
+
+function writeCachedInactivityConfig(config: InactivityDisconnectConfig): void {
+  memoryInactivityConfig = config;
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(
+      INACTIVITY_CONFIG_STORAGE_KEY,
+      JSON.stringify(config)
+    );
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function normalizeDriverActivityRecord(
+  raw?: Partial<DriverActivityRecord> | null
+): DriverActivityRecord {
+  const reason: DriverDisconnectReason | null =
+    raw?.disconnect_reason === 'inactivity' ||
+    raw?.disconnect_reason === 'manual_admin'
+      ? raw.disconnect_reason
+      : null;
+
+  return {
+    online_since: typeof raw?.online_since === 'string' ? raw.online_since : null,
+    disconnected_at:
+      typeof raw?.disconnected_at === 'string' ? raw.disconnected_at : null,
+    disconnect_reason: reason,
+    disconnect_message:
+      typeof raw?.disconnect_message === 'string' ? raw.disconnect_message : null,
+  };
+}
+
+function normalizeDriverActivityMap(raw: unknown): DriverActivityMap {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return {};
+  }
+  const map: DriverActivityMap = {};
+  for (const [id, val] of Object.entries(
+    raw as Record<string, Partial<DriverActivityRecord> | null>
+  )) {
+    if (!id || !val || typeof val !== 'object') continue;
+    map[id] = normalizeDriverActivityRecord(val);
+  }
+  return map;
+}
+
+function readCachedDriverActivityMap(): DriverActivityMap {
+  if (typeof window === 'undefined') return memoryDriverActivityMap || {};
+  try {
+    const raw = window.localStorage.getItem(DRIVER_ACTIVITY_STORAGE_KEY);
+    if (!raw) return memoryDriverActivityMap || {};
+    const normalized = normalizeDriverActivityMap(JSON.parse(raw));
+    memoryDriverActivityMap = normalized;
+    return normalized;
+  } catch {
+    return memoryDriverActivityMap || {};
+  }
+}
+
+function writeCachedDriverActivityMap(map: DriverActivityMap): void {
+  memoryDriverActivityMap = map;
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(
+      DRIVER_ACTIVITY_STORAGE_KEY,
+      JSON.stringify(map)
+    );
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function buildLocalDisconnectMessage(
+  reason: DriverDisconnectReason,
+  timeoutMinutes: number
+): string {
+  if (reason === 'inactivity') {
+    const hoursLabel =
+      timeoutMinutes % 60 === 0
+        ? `${timeoutMinutes / 60} ${timeoutMinutes / 60 === 1 ? 'hora' : 'horas'}`
+        : `${timeoutMinutes} minutos`;
+    return `Te desconectamos por llevar ${hoursLabel} sin agarrar ningún pedido. Activa el interruptor cuando vuelvas a estar disponible.`;
+  }
+  return 'La central desconectó tu turno temporalmente. Activa el interruptor cuando estés listo para recibir pedidos.';
+}
+
+export function computeDriverIdleMs(
+  driverId: string,
+  activityRecord: DriverActivityRecord | undefined,
+  orders: Order[],
+  nowMs: number
+): number | null {
+  const hasActiveOrder = orders.some(
+    (ord) =>
+      ord.driver_id === driverId &&
+      (ord.status === 'accepted' || ord.status === 'picked_up')
+  );
+  if (hasActiveOrder) {
+    return null;
+  }
+
+  const onlineSinceMs = activityRecord?.online_since
+    ? Date.parse(activityRecord.online_since)
+    : NaN;
+  if (!Number.isFinite(onlineSinceMs)) {
+    return null;
+  }
+
+  let latestOrderMs = 0;
+  for (const ord of orders) {
+    if (ord.driver_id !== driverId || ord.status === 'cancelled') continue;
+    const timestamps = [ord.accepted_at, ord.picked_up_at, ord.delivered_at];
+    for (const ts of timestamps) {
+      if (!ts) continue;
+      const parsed = Date.parse(ts);
+      if (Number.isFinite(parsed) && parsed > latestOrderMs) {
+        latestOrderMs = parsed;
+      }
+    }
+  }
+
+  return Math.max(0, nowMs - Math.max(onlineSinceMs, latestOrderMs));
+}
+
+export async function getInactivityDisconnectConfig(): Promise<InactivityDisconnectConfig> {
+  const cached = readCachedInactivityConfig();
+
+  if (isDemoMode()) {
+    const resolved = cached || { ...DEFAULT_INACTIVITY_CONFIG };
+    memoryInactivityConfig = resolved;
+    return resolved;
+  }
+
+  const supabase = getSupabaseClient();
+  if (!supabase) {
+    return cached || { ...DEFAULT_INACTIVITY_CONFIG };
+  }
+
+  try {
+    const { data, error } = await supabase
+      .from('app_settings')
+      .select('value, updated_at')
+      .eq('key', 'driver_inactivity_config')
+      .maybeSingle();
+
+    if (error || !data) {
+      return cached || { ...DEFAULT_INACTIVITY_CONFIG };
+    }
+
+    const row = data as {
+      value?: Partial<InactivityDisconnectConfig> | null;
+      updated_at?: string;
+    };
+    const normalized = normalizeInactivityConfig(row.value, row.updated_at);
+    writeCachedInactivityConfig(normalized);
+    return normalized;
+  } catch {
+    return cached || { ...DEFAULT_INACTIVITY_CONFIG };
+  }
+}
+
+export async function saveInactivityDisconnectConfig(input: {
+  auto_enabled: boolean;
+  timeout_minutes?: number;
+}): Promise<InactivityDisconnectConfig> {
+  const nowIso = new Date().toISOString();
+  const normalized = normalizeInactivityConfig(
+    {
+      auto_enabled: input.auto_enabled,
+      timeout_minutes: input.timeout_minutes ?? 120,
+      updated_at: nowIso,
+    },
+    nowIso
+  );
+
+  if (isDemoMode()) {
+    writeCachedInactivityConfig(normalized);
+    notifyRealtimeSubscribers();
+    return normalized;
+  }
+
+  const supabase = getSupabaseClient();
+  if (!supabase) {
+    throw new Error('Cliente Supabase no disponible.');
+  }
+
+  const { error } = await supabase.from('app_settings').upsert(
+    {
+      key: 'driver_inactivity_config',
+      value: normalized,
+      updated_at: nowIso,
+    },
+    { onConflict: 'key' }
+  );
+
+  if (error) {
+    throw new Error(
+      error.message || 'No se pudo guardar la configuración de inactividad.'
+    );
+  }
+
+  writeCachedInactivityConfig(normalized);
+  notifyRealtimeSubscribers();
+  return normalized;
+}
+
+export async function getDriverActivityMap(): Promise<DriverActivityMap> {
+  const cached = readCachedDriverActivityMap();
+
+  if (isDemoMode()) {
+    return cached;
+  }
+
+  const supabase = getSupabaseClient();
+  if (!supabase) {
+    return cached;
+  }
+
+  try {
+    const { data, error } = await supabase
+      .from('app_settings')
+      .select('value')
+      .eq('key', 'driver_activity_state')
+      .maybeSingle();
+
+    if (error || !data) {
+      return cached;
+    }
+
+    const row = data as { value?: unknown };
+    const normalized = normalizeDriverActivityMap(row.value);
+    writeCachedDriverActivityMap(normalized);
+    return normalized;
+  } catch {
+    return cached;
+  }
+}
+
+export async function reportDriverActivity(
+  action:
+    | 'online'
+    | 'ensure_online_since'
+    | 'offline_self'
+    | 'disconnect_inactivity',
+  driverId: string
+): Promise<DriverActivityMap> {
+  const nowIso = new Date().toISOString();
+
+  if (isDemoMode()) {
+    const map = { ...readCachedDriverActivityMap() };
+    const prev = map[driverId];
+    const config =
+      readCachedInactivityConfig() || { ...DEFAULT_INACTIVITY_CONFIG };
+
+    if (action === 'online') {
+      map[driverId] = {
+        online_since: nowIso,
+        disconnected_at: prev?.disconnected_at ?? null,
+        disconnect_reason: null,
+        disconnect_message: null,
+      };
+    } else if (action === 'ensure_online_since') {
+      if (!prev?.online_since) {
+        map[driverId] = {
+          online_since: nowIso,
+          disconnected_at: prev?.disconnected_at ?? null,
+          disconnect_reason: null,
+          disconnect_message: null,
+        };
+      }
+    } else if (action === 'offline_self') {
+      map[driverId] = {
+        online_since: null,
+        disconnected_at: prev?.disconnected_at ?? null,
+        disconnect_reason: null,
+        disconnect_message: null,
+      };
+    } else if (action === 'disconnect_inactivity') {
+      const state = readDemoState();
+      const target = state.profiles.find((p) => p.id === driverId);
+      if (target) {
+        target.is_online = false;
+      }
+      state.offers.forEach((offer) => {
+        if (offer.driver_id === driverId && offer.status === 'offered') {
+          offer.status = 'expired';
+        }
+      });
+      writeDemoState(state, false);
+      map[driverId] = {
+        online_since: null,
+        disconnected_at: nowIso,
+        disconnect_reason: 'inactivity',
+        disconnect_message: buildLocalDisconnectMessage(
+          'inactivity',
+          config.timeout_minutes
+        ),
+      };
+    }
+
+    writeCachedDriverActivityMap(map);
+    notifyRealtimeSubscribers();
+    return map;
+  }
+
+  const supabase = getSupabaseClient();
+  if (!supabase) return readCachedDriverActivityMap();
+
+  const { data: sessionData } = await supabase.auth.getSession();
+  const accessToken = sessionData.session?.access_token;
+  if (!accessToken) {
+    return readCachedDriverActivityMap();
+  }
+
+  try {
+    const response = await fetch('/api/driver/activity', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${accessToken}`,
+      },
+      body: JSON.stringify({ action }),
+    });
+
+    const payload = (await response.json().catch(() => ({}))) as {
+      activityMap?: unknown;
+    };
+
+    if (response.ok && payload.activityMap) {
+      const normalized = normalizeDriverActivityMap(payload.activityMap);
+      writeCachedDriverActivityMap(normalized);
+      notifyRealtimeSubscribers();
+      return normalized;
+    }
+  } catch {
+    // Ignorar error transitorio de red
+  }
+
+  return readCachedDriverActivityMap();
+}
+
+export async function disconnectDriverByAdmin(
+  driverId: string,
+  reason: DriverDisconnectReason = 'manual_admin'
+): Promise<void> {
+  const nowIso = new Date().toISOString();
+
+  if (isDemoMode()) {
+    const state = readDemoState();
+    const target = state.profiles.find((p) => p.id === driverId);
+    if (!target) throw new Error('Repartidor no encontrado.');
+
+    target.is_online = false;
+    state.offers.forEach((offer) => {
+      if (offer.driver_id === driverId && offer.status === 'offered') {
+        offer.status = 'expired';
+      }
+    });
+
+    const config =
+      readCachedInactivityConfig() || { ...DEFAULT_INACTIVITY_CONFIG };
+    const map = { ...readCachedDriverActivityMap() };
+    map[driverId] = {
+      online_since: null,
+      disconnected_at: nowIso,
+      disconnect_reason: reason,
+      disconnect_message: buildLocalDisconnectMessage(
+        reason,
+        config.timeout_minutes
+      ),
+    };
+
+    writeCachedDriverActivityMap(map);
+    writeDemoState(state, true);
+    return;
+  }
+
+  const supabase = getSupabaseClient();
+  if (!supabase) throw new Error('Cliente Supabase no disponible.');
+
+  const { data: sessionData } = await supabase.auth.getSession();
+  const accessToken = sessionData.session?.access_token;
+  if (!accessToken) {
+    throw new Error('Tu sesión expiró. Vuelve a iniciar sesión.');
+  }
+
+  const response = await fetch('/api/driver/activity', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${accessToken}`,
+    },
+    body: JSON.stringify({
+      action: 'disconnect_manual',
+      driverId,
+      reason,
+    }),
+  });
+
+  const payload = (await response.json().catch(() => ({}))) as {
+    error?: string;
+    activityMap?: unknown;
+  };
+
+  if (!response.ok) {
+    throw new Error(
+      payload.error || 'No fue posible desconectar al repartidor.'
+    );
+  }
+
+  if (payload.activityMap) {
+    writeCachedDriverActivityMap(
+      normalizeDriverActivityMap(payload.activityMap)
+    );
+  }
+  notifyRealtimeSubscribers();
+}
+
+export async function checkAndDisconnectInactiveDrivers(
+  mode: 'auto' | 'manual_batch'
+): Promise<{
+  disconnectedIds: string[];
+  count: number;
+  activityMap: DriverActivityMap;
+}> {
+  const nowMs = Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+
+  if (isDemoMode()) {
+    const state = readDemoState();
+    const config =
+      readCachedInactivityConfig() || { ...DEFAULT_INACTIVITY_CONFIG };
+    const map = { ...readCachedDriverActivityMap() };
+    let mapChanged = false;
+
+    for (const prof of state.profiles) {
+      if (
+        prof.role === 'driver' &&
+        prof.is_online &&
+        prof.is_active !== false &&
+        !map[prof.id]?.online_since
+      ) {
+        map[prof.id] = {
+          online_since: nowIso,
+          disconnected_at: map[prof.id]?.disconnected_at ?? null,
+          disconnect_reason: null,
+          disconnect_message: null,
+        };
+        mapChanged = true;
+      }
+    }
+
+    const disconnectedIds: string[] = [];
+    if (mode === 'manual_batch' || config.auto_enabled) {
+      const timeoutMs = config.timeout_minutes * 60_000;
+      for (const prof of state.profiles) {
+        if (prof.role !== 'driver' || !prof.is_online || prof.is_active === false) {
+          continue;
+        }
+        const idleMs = computeDriverIdleMs(
+          prof.id,
+          map[prof.id],
+          state.orders,
+          nowMs
+        );
+        if (idleMs !== null && idleMs >= timeoutMs) {
+          prof.is_online = false;
+          disconnectedIds.push(prof.id);
+          map[prof.id] = {
+            online_since: null,
+            disconnected_at: nowIso,
+            disconnect_reason: 'inactivity',
+            disconnect_message: buildLocalDisconnectMessage(
+              'inactivity',
+              config.timeout_minutes
+            ),
+          };
+          mapChanged = true;
+        }
+      }
+
+      if (disconnectedIds.length > 0) {
+        const disconnectedSet = new Set(disconnectedIds);
+        state.offers.forEach((offer) => {
+          if (disconnectedSet.has(offer.driver_id) && offer.status === 'offered') {
+            offer.status = 'expired';
+          }
+        });
+      }
+    }
+
+    if (mapChanged) {
+      writeCachedDriverActivityMap(map);
+    }
+    if (disconnectedIds.length > 0) {
+      writeDemoState(state, true);
+    } else if (mapChanged) {
+      notifyRealtimeSubscribers();
+    }
+
+    return {
+      disconnectedIds,
+      count: disconnectedIds.length,
+      activityMap: map,
+    };
+  }
+
+  const supabase = getSupabaseClient();
+  if (!supabase) {
+    return {
+      disconnectedIds: [],
+      count: 0,
+      activityMap: readCachedDriverActivityMap(),
+    };
+  }
+
+  const { data: sessionData } = await supabase.auth.getSession();
+  const accessToken = sessionData.session?.access_token;
+  if (!accessToken) {
+    return {
+      disconnectedIds: [],
+      count: 0,
+      activityMap: readCachedDriverActivityMap(),
+    };
+  }
+
+  const response = await fetch('/api/driver/activity', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${accessToken}`,
+    },
+    body: JSON.stringify({
+      action:
+        mode === 'manual_batch' ? 'disconnect_inactive_batch' : 'check_inactive',
+    }),
+  });
+
+  const payload = (await response.json().catch(() => ({}))) as {
+    error?: string;
+    disconnectedIds?: string[];
+    count?: number;
+    activityMap?: unknown;
+  };
+
+  if (!response.ok) {
+    throw new Error(
+      payload.error || 'No fue posible verificar repartidores inactivos.'
+    );
+  }
+
+  const normalizedMap = payload.activityMap
+    ? normalizeDriverActivityMap(payload.activityMap)
+    : readCachedDriverActivityMap();
+  writeCachedDriverActivityMap(normalizedMap);
+
+  const count = Number(payload.count || 0);
+  if (count > 0) {
+    notifyRealtimeSubscribers();
+  }
+
+  return {
+    disconnectedIds: Array.isArray(payload.disconnectedIds)
+      ? payload.disconnectedIds
+      : [],
+    count,
+    activityMap: normalizedMap,
+  };
+}
+
+export async function getDriverEmailsForAdmin(): Promise<Record<string, string>> {
+  if (isDemoMode()) {
+    const state = readDemoState();
+    const map: Record<string, string> = {};
+    for (const p of state.profiles) {
+      if (p.role === 'driver' && p.email) {
+        map[p.id] = p.email;
+      }
+    }
+    return map;
+  }
+
+  const supabase = getSupabaseClient();
+  if (!supabase) return {};
+
+  const { data: sessionData } = await supabase.auth.getSession();
+  const accessToken = sessionData.session?.access_token;
+  if (!accessToken) return {};
+
+  try {
+    const response = await fetch('/api/admin/drivers', {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+      },
+    });
+    if (!response.ok) return {};
+    const payload = (await response.json().catch(() => ({}))) as {
+      emailsById?: Record<string, string>;
+    };
+    return payload.emailsById && typeof payload.emailsById === 'object'
+      ? payload.emailsById
+      : {};
+  } catch {
+    return {};
+  }
+}
+
+export async function updateDriverCredentials(input: {
+  driverId: string;
+  email?: string;
+  password?: string;
+}): Promise<{ driverId: string; email: string | null }> {
+  if (isDemoMode()) {
+    const state = readDemoState();
+    const target = state.profiles.find((p) => p.id === input.driverId);
+    if (!target) throw new Error('Repartidor no encontrado.');
+    if (input.email && input.email.trim()) {
+      target.email = input.email.trim().toLowerCase();
+    }
+    writeDemoState(state, true);
+    return { driverId: target.id, email: target.email ?? null };
+  }
+
+  const supabase = getSupabaseClient();
+  if (!supabase) throw new Error('Cliente Supabase no disponible.');
+
+  const { data: sessionData } = await supabase.auth.getSession();
+  const accessToken = sessionData.session?.access_token;
+  if (!accessToken) {
+    throw new Error('Tu sesión expiró. Vuelve a iniciar sesión.');
+  }
+
+  const response = await fetch('/api/admin/drivers', {
+    method: 'PATCH',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${accessToken}`,
+    },
+    body: JSON.stringify({
+      driverId: input.driverId,
+      email: input.email?.trim() || undefined,
+      password: input.password || undefined,
+    }),
+  });
+
+  const payload = (await response.json().catch(() => ({}))) as {
+    error?: string;
+    driverId?: string;
+    email?: string | null;
+  };
+
+  if (!response.ok) {
+    throw new Error(
+      payload.error || 'No fue posible actualizar correo o contraseña.'
+    );
+  }
+
+  notifyRealtimeSubscribers();
+  return {
+    driverId: payload.driverId || input.driverId,
+    email: payload.email ?? null,
+  };
 }
 
 export function subscribeRealtime(callback: () => void): () => void {

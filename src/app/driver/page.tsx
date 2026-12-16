@@ -22,15 +22,27 @@ import {
   X,
   Zap,
 } from 'lucide-react';
-import type { Order, OrderOffer, Profile } from '@/types/database';
+import type {
+  DriverActivityRecord,
+  DriverDisconnectReason,
+  InactivityDisconnectConfig,
+  Order,
+  OrderOffer,
+  Profile,
+} from '@/types/database';
 import {
   acceptOrder,
   computeDailyFinances,
+  computeDriverIdleMs,
+  DEFAULT_INACTIVITY_CONFIG,
   getActiveOfferForDriver,
   getAlertSoundConfig,
   getCachedAlertSoundConfig,
+  getDriverActivityMap,
+  getInactivityDisconnectConfig,
   getOrders,
   rejectOrderOffer,
+  reportDriverActivity,
   setDriverOnline,
   subscribeRealtime,
   tickNearestOffers,
@@ -48,6 +60,7 @@ import {
   checkAndRequestAppPermissions,
   getCurrentAppPermissions,
   isNativeAndroidApp,
+  notifyDriverDisconnectedOnDevice,
   notifyNewOrderOnDevice,
   startLiveLocationWatch,
   type AppPermissionStatus,
@@ -154,6 +167,113 @@ function writeStoredCooldowns(
       getCooldownsStorageKey(driverId),
       JSON.stringify(cooldowns)
     );
+  } catch {
+    // Ignorar error de almacenamiento
+  }
+}
+
+interface StoredDisconnectNotice {
+  reason: DriverDisconnectReason;
+  message: string;
+  at: string;
+}
+
+function getOnlineSinceStorageKey(driverId: string): string {
+  return `nexa_driver_online_since_v1_${driverId}`;
+}
+
+function getAckDisconnectStorageKey(driverId: string): string {
+  return `nexa_driver_ack_disconnect_v1_${driverId}`;
+}
+
+function getDisconnectNoticeStorageKey(driverId: string): string {
+  return `nexa_driver_disconnect_notice_v1_${driverId}`;
+}
+
+function readStoredOnlineSince(driverId: string): string | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const val = window.localStorage.getItem(getOnlineSinceStorageKey(driverId));
+    return val && val.trim().length > 0 ? val : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredOnlineSince(driverId: string, iso: string | null): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const key = getOnlineSinceStorageKey(driverId);
+    if (!iso) {
+      window.localStorage.removeItem(key);
+    } else {
+      window.localStorage.setItem(key, iso);
+    }
+  } catch {
+    // Ignorar error de almacenamiento
+  }
+}
+
+function readStoredAckDisconnect(driverId: string): string | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const val = window.localStorage.getItem(
+      getAckDisconnectStorageKey(driverId)
+    );
+    return val && val.trim().length > 0 ? val : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredAckDisconnect(driverId: string, iso: string): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(getAckDisconnectStorageKey(driverId), iso);
+  } catch {
+    // Ignorar error de almacenamiento
+  }
+}
+
+function readStoredDisconnectNotice(
+  driverId: string
+): StoredDisconnectNotice | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(
+      getDisconnectNoticeStorageKey(driverId)
+    );
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<StoredDisconnectNotice>;
+    if (
+      (parsed.reason === 'inactivity' || parsed.reason === 'manual_admin') &&
+      typeof parsed.message === 'string' &&
+      typeof parsed.at === 'string'
+    ) {
+      return {
+        reason: parsed.reason,
+        message: parsed.message,
+        at: parsed.at,
+      };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredDisconnectNotice(
+  driverId: string,
+  notice: StoredDisconnectNotice | null
+): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const key = getDisconnectNoticeStorageKey(driverId);
+    if (!notice) {
+      window.localStorage.removeItem(key);
+    } else {
+      window.localStorage.setItem(key, JSON.stringify(notice));
+    }
   } catch {
     // Ignorar error de almacenamiento
   }
@@ -324,6 +444,15 @@ function DriverHomeWorkspace({
   const [feedbackToast, setFeedbackToast] = useState<string | null>(null);
   const [measuredSheetHeight, setMeasuredSheetHeight] = useState<number>(0);
 
+  const [inactivityConfig, setInactivityConfig] =
+    useState<InactivityDisconnectConfig>(DEFAULT_INACTIVITY_CONFIG);
+  const [myActivityRecord, setMyActivityRecord] =
+    useState<DriverActivityRecord | null>(null);
+  const [disconnectNotice, setDisconnectNotice] =
+    useState<StoredDisconnectNotice | null>(() =>
+      driver.is_online ? null : readStoredDisconnectNotice(driver.id)
+    );
+
   const driverRef = useRef(driver);
   const autoAcceptRef = useRef(autoAccept);
   const orderCooldownsRef = useRef(orderCooldowns);
@@ -331,6 +460,13 @@ function DriverHomeWorkspace({
   const busyOrderIdRef = useRef(busyOrderId);
   const ordersRef = useRef<Order[]>(orders);
   const activeOfferRef = useRef(activeOffer);
+  const inactivityConfigRef = useRef(inactivityConfig);
+  const myActivityRecordRef = useRef(myActivityRecord);
+  const ackDisconnectAtRef = useRef<string | null>(
+    readStoredAckDisconnect(driver.id)
+  );
+  const inactivityCheckBusyRef = useRef<boolean>(false);
+  const ensuringOnlineSinceRef = useRef<boolean>(false);
 
   const syncSeqRef = useRef<number>(0);
   const tickInFlightRef = useRef<boolean>(false);
@@ -367,6 +503,12 @@ function DriverHomeWorkspace({
   useEffect(() => {
     activeOfferRef.current = activeOffer;
   }, [activeOffer]);
+  useEffect(() => {
+    inactivityConfigRef.current = inactivityConfig;
+  }, [inactivityConfig]);
+  useEffect(() => {
+    myActivityRecordRef.current = myActivityRecord;
+  }, [myActivityRecord]);
 
   const showToast = useCallback((message: string) => {
     setFeedbackToast(message);
@@ -436,6 +578,132 @@ function DriverHomeWorkspace({
         // Usar sonido por defecto si falla carga
       });
   }, []);
+
+  const handleDismissDisconnectNotice = useCallback(() => {
+    setDisconnectNotice(null);
+    writeStoredDisconnectNotice(driverRef.current.id, null);
+  }, []);
+
+  const syncInactivityAndActivity = useCallback(() => {
+    void Promise.all([
+      getInactivityDisconnectConfig(),
+      getDriverActivityMap(),
+    ])
+      .then(([cfg, activityMap]) => {
+        inactivityConfigRef.current = cfg;
+        setInactivityConfig(cfg);
+
+        const currentDriver = driverRef.current;
+        const driverId = currentDriver.id;
+        const record = activityMap[driverId] ?? null;
+        myActivityRecordRef.current = record;
+        setMyActivityRecord(record);
+
+        let detectedExternalDisconnect = false;
+        if (record?.disconnected_at && record.disconnect_reason) {
+          const disconnectedAtMs = Date.parse(record.disconnected_at);
+          const ackMs = ackDisconnectAtRef.current
+            ? Date.parse(ackDisconnectAtRef.current)
+            : NaN;
+          const remoteOnlineMs = record.online_since
+            ? Date.parse(record.online_since)
+            : NaN;
+          const localOnlineStr = readStoredOnlineSince(driverId);
+          const localOnlineMs = localOnlineStr
+            ? Date.parse(localOnlineStr)
+            : NaN;
+
+          const unseenByAck =
+            !Number.isFinite(ackMs) || disconnectedAtMs > ackMs;
+          const newerThanRemoteOnline =
+            !Number.isFinite(remoteOnlineMs) ||
+            disconnectedAtMs > remoteOnlineMs;
+          const newerThanLocalOnline =
+            !Number.isFinite(localOnlineMs) || disconnectedAtMs > localOnlineMs;
+
+          if (
+            Number.isFinite(disconnectedAtMs) &&
+            unseenByAck &&
+            newerThanRemoteOnline &&
+            newerThanLocalOnline
+          ) {
+            detectedExternalDisconnect = true;
+            ackDisconnectAtRef.current = record.disconnected_at;
+            writeStoredAckDisconnect(driverId, record.disconnected_at);
+            writeStoredOnlineSince(driverId, null);
+
+            const reason = record.disconnect_reason;
+            const message =
+              record.disconnect_message ||
+              (reason === 'inactivity'
+                ? 'Te desconectamos por llevar 2 horas sin agarrar ningún pedido. Activa el interruptor cuando vuelvas a estar disponible.'
+                : 'La central desconectó tu turno temporalmente. Activa el interruptor cuando estés listo para recibir pedidos.');
+
+            const notice: StoredDisconnectNotice = {
+              reason,
+              message,
+              at: record.disconnected_at,
+            };
+            writeStoredDisconnectNotice(driverId, notice);
+            setDisconnectNotice(notice);
+
+            stopNewOrderAlertLoop();
+            updatePresentedPrompt(null);
+            setPendingStartOrderId(null);
+            void playConnectionTone(false);
+            void notifyDriverDisconnectedOnDevice(
+              reason === 'inactivity'
+                ? 'Desconectado por inactividad'
+                : 'Desconectado por la central',
+              message
+            );
+
+            if (currentDriver.is_online) {
+              const offlineProfile = { ...currentDriver, is_online: false };
+              driverRef.current = offlineProfile;
+              setDriverSnapshot(offlineProfile);
+              void refreshSession();
+            }
+          }
+        }
+
+        if (
+          !detectedExternalDisconnect &&
+          record?.online_since &&
+          currentDriver.is_online
+        ) {
+          writeStoredOnlineSince(driverId, record.online_since);
+        }
+
+        if (
+          !detectedExternalDisconnect &&
+          currentDriver.is_online &&
+          currentDriver.is_active !== false &&
+          !record?.online_since &&
+          !ensuringOnlineSinceRef.current
+        ) {
+          ensuringOnlineSinceRef.current = true;
+          if (!readStoredOnlineSince(driverId)) {
+            writeStoredOnlineSince(driverId, new Date().toISOString());
+          }
+          void reportDriverActivity('ensure_online_since', driverId)
+            .then((nextMap) => {
+              const nextRec = nextMap[driverId] ?? null;
+              myActivityRecordRef.current = nextRec;
+              setMyActivityRecord(nextRec);
+              if (nextRec?.online_since) {
+                writeStoredOnlineSince(driverId, nextRec.online_since);
+              }
+            })
+            .finally(() => {
+              ensuringOnlineSinceRef.current = false;
+            });
+        }
+      })
+      .catch(() => {
+        // Ignorar errores transitorios al sincronizar actividad
+      });
+  }, [refreshSession, setDriverSnapshot, updatePresentedPrompt]);
 
   const triggerAutoAcceptOrder = useCallback(
     async (order: Order) => {
@@ -710,6 +978,7 @@ function DriverHomeWorkspace({
       setActiveAlertSoundConfig(cachedSound);
     }
     syncSoundConfig();
+    syncInactivityAndActivity();
 
     void tickNearestOffers().then(() => {
       if (active) {
@@ -720,6 +989,7 @@ function DriverHomeWorkspace({
     const unsubscribe = subscribeRealtime(() => {
       if (!active) return;
       syncSoundConfig();
+      syncInactivityAndActivity();
       void syncDriverOrdersAndOffers();
     });
 
@@ -750,6 +1020,7 @@ function DriverHomeWorkspace({
     const soundInterval = window.setInterval(() => {
       if (!active) return;
       syncSoundConfig();
+      syncInactivityAndActivity();
     }, 30_000);
 
     const handleVisibilityOrFocus = () => {
@@ -761,6 +1032,7 @@ function DriverHomeWorkspace({
         return;
       }
       syncSoundConfig();
+      syncInactivityAndActivity();
     };
 
     window.addEventListener('focus', handleVisibilityOrFocus);
@@ -775,7 +1047,12 @@ function DriverHomeWorkspace({
       window.removeEventListener('focus', handleVisibilityOrFocus);
       document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
     };
-  }, [evaluateDispatchFlow, syncDriverOrdersAndOffers, syncSoundConfig]);
+  }, [
+    evaluateDispatchFlow,
+    syncDriverOrdersAndOffers,
+    syncInactivityAndActivity,
+    syncSoundConfig,
+  ]);
 
   // Seguimiento GPS continuo + WakeLock mientras el repartidor esté conectado
   useEffect(() => {
@@ -845,6 +1122,120 @@ function DriverHomeWorkspace({
       releaseWakeLock?.();
     };
   }, [driver.id, driver.is_online, driver.is_active, setDriverSnapshot]);
+
+  // Desconexión automática tras 2 horas conectado sin agarrar pedidos
+  useEffect(() => {
+    if (!driver.is_online || driver.is_active === false) {
+      return;
+    }
+
+    let active = true;
+
+    const runInactivityCheck = () => {
+      if (!active || inactivityCheckBusyRef.current) return;
+      const cfg = inactivityConfigRef.current;
+      if (!cfg.auto_enabled) return;
+
+      const currentDriver = driverRef.current;
+      if (!currentDriver.is_online || currentDriver.is_active === false) return;
+
+      const onlineSince =
+        myActivityRecordRef.current?.online_since ||
+        readStoredOnlineSince(currentDriver.id);
+      if (!onlineSince) {
+        writeStoredOnlineSince(currentDriver.id, new Date().toISOString());
+        return;
+      }
+
+      const idleMs = computeDriverIdleMs(
+        currentDriver.id,
+        {
+          online_since: onlineSince,
+          disconnected_at: null,
+          disconnect_reason: null,
+          disconnect_message: null,
+        },
+        ordersRef.current,
+        Date.now()
+      );
+
+      if (idleMs === null || idleMs < cfg.timeout_minutes * 60_000) {
+        return;
+      }
+
+      inactivityCheckBusyRef.current = true;
+      void (async () => {
+        try {
+          const nowIso = new Date().toISOString();
+          stopNewOrderAlertLoop();
+          updatePresentedPrompt(null);
+          setPendingStartOrderId(null);
+
+          const nextMap = await reportDriverActivity(
+            'disconnect_inactivity',
+            currentDriver.id
+          );
+          const updated = await setDriverOnline(currentDriver.id, false);
+          if (!active) return;
+
+          driverRef.current = updated;
+          setDriverSnapshot(updated);
+
+          const rec = nextMap[currentDriver.id] ?? null;
+          myActivityRecordRef.current = rec;
+          setMyActivityRecord(rec);
+
+          const at = rec?.disconnected_at || nowIso;
+          const hoursLabel =
+            cfg.timeout_minutes % 60 === 0
+              ? `${cfg.timeout_minutes / 60} ${
+                  cfg.timeout_minutes / 60 === 1 ? 'hora' : 'horas'
+                }`
+              : `${cfg.timeout_minutes} minutos`;
+          const message =
+            rec?.disconnect_message ||
+            `Te desconectamos por llevar ${hoursLabel} sin agarrar ningún pedido. Activa el interruptor cuando vuelvas a estar disponible.`;
+
+          ackDisconnectAtRef.current = at;
+          writeStoredAckDisconnect(currentDriver.id, at);
+          writeStoredOnlineSince(currentDriver.id, null);
+
+          const notice: StoredDisconnectNotice = {
+            reason: 'inactivity',
+            message,
+            at,
+          };
+          writeStoredDisconnectNotice(currentDriver.id, notice);
+          setDisconnectNotice(notice);
+
+          void playConnectionTone(false);
+          void notifyDriverDisconnectedOnDevice(
+            'Desconectado por inactividad',
+            message
+          );
+        } catch {
+          // Reintentar en el próximo intervalo si falla la red
+        } finally {
+          inactivityCheckBusyRef.current = false;
+        }
+      })();
+    };
+
+    const initialTimer = window.setTimeout(runInactivityCheck, 4_000);
+    const intervalId = window.setInterval(runInactivityCheck, 15_000);
+
+    return () => {
+      active = false;
+      window.clearTimeout(initialTimer);
+      window.clearInterval(intervalId);
+    };
+  }, [
+    driver.id,
+    driver.is_online,
+    driver.is_active,
+    setDriverSnapshot,
+    updatePresentedPrompt,
+  ]);
 
   const isSuspended = driver.is_active === false;
 
@@ -973,6 +1364,7 @@ function DriverHomeWorkspace({
     setRefreshingData(true);
     try {
       syncSoundConfig();
+      syncInactivityAndActivity();
       await Promise.all([refreshSession(), syncDriverOrdersAndOffers()]);
       showToast('Estado y balance actualizados.');
     } finally {
@@ -1033,6 +1425,19 @@ function DriverHomeWorkspace({
         });
         driverRef.current = updated;
         setDriverSnapshot(updated);
+
+        const nowIso = new Date().toISOString();
+        setDisconnectNotice(null);
+        writeStoredDisconnectNotice(driver.id, null);
+        writeStoredOnlineSince(driver.id, nowIso);
+        ackDisconnectAtRef.current = nowIso;
+        writeStoredAckDisconnect(driver.id, nowIso);
+        void reportDriverActivity('online', driver.id).then((map) => {
+          const rec = map[driver.id] ?? null;
+          myActivityRecordRef.current = rec;
+          setMyActivityRecord(rec);
+        });
+
         await tickNearestOffers();
         await syncDriverOrdersAndOffers();
         showToast(
@@ -1047,6 +1452,16 @@ function DriverHomeWorkspace({
         const updated = await setDriverOnline(driver.id, false);
         driverRef.current = updated;
         setDriverSnapshot(updated);
+
+        writeStoredOnlineSince(driver.id, null);
+        setDisconnectNotice(null);
+        writeStoredDisconnectNotice(driver.id, null);
+        void reportDriverActivity('offline_self', driver.id).then((map) => {
+          const rec = map[driver.id] ?? null;
+          myActivityRecordRef.current = rec;
+          setMyActivityRecord(rec);
+        });
+
         showToast('Te desconectaste. No recibirás nuevos pedidos.');
       }
     } catch (err) {
@@ -1532,6 +1947,8 @@ function DriverHomeWorkspace({
           autoAccept={autoAccept}
           appPerms={appPerms}
           requestingPerms={requestingPerms}
+          disconnectNotice={disconnectNotice}
+          onDismissDisconnectNotice={handleDismissDisconnectNotice}
           onOpenMenu={() => setDrawerOpen(true)}
           onRefresh={() => void handleManualRefresh()}
           onToggleConnection={() => void handleToggleConnection()}

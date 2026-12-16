@@ -8,21 +8,34 @@ import {
   Bike,
   Check,
   CheckCircle2,
+  Clock,
+  Copy,
   Download,
+  KeyRound,
+  Mail,
   MapPin,
   MessageCircle,
   Moon,
   Pencil,
   Percent,
   Phone,
+  PowerOff,
   ShieldCheck,
   Smartphone,
   UserPlus,
   X,
 } from 'lucide-react';
-import type { Order, Profile } from '@/types/database';
+import type {
+  DriverActivityMap,
+  DriverDisconnectReason,
+  InactivityDisconnectConfig,
+  Order,
+  Profile,
+} from '@/types/database';
 import {
+  computeDriverIdleMs,
   createDriver,
+  DEFAULT_INACTIVITY_CONFIG,
   isDemoMode,
   setDriverAccountActive,
   suspendAllDrivers,
@@ -30,18 +43,69 @@ import {
   updateProfileName,
 } from '@/lib/dataService';
 import { buildWhatsAppUrl, formatColombiaTime } from '@/lib/format';
+import { DriverCredentialsModal } from '@/components/admin/DriverCredentialsModal';
 
 interface DriversRealtimePanelProps {
   drivers: Profile[];
   orders: Order[];
+  nowMs?: number;
+  inactivityConfig?: InactivityDisconnectConfig;
+  activityMap?: DriverActivityMap;
+  driverEmailsById?: Record<string, string>;
+  onToggleAutoInactivity?: () => Promise<void>;
+  onDisconnectDriver?: (
+    driverId: string,
+    reason?: DriverDisconnectReason
+  ) => Promise<void>;
+  onDisconnectInactiveBatch?: () => Promise<number>;
+  onCredentialsUpdated?: (updated: {
+    driverId: string;
+    email: string | null;
+  }) => void;
   onChanged?: () => void;
 }
 
 type DriverAvailability = 'available' | 'busy' | 'offline' | 'suspended';
 
+function formatIdleLabel(
+  idleMs: number,
+  timeoutMinutes: number
+): {
+  label: string;
+  tone: 'neutral' | 'warn' | 'danger';
+} {
+  const mins = Math.floor(idleMs / 60_000);
+  const timeoutMs = timeoutMinutes * 60_000;
+  if (idleMs >= timeoutMs) {
+    const hrs = Math.floor(mins / 60);
+    const rem = mins % 60;
+    return {
+      label:
+        hrs > 0
+          ? `Inactivo ${hrs}h${rem > 0 ? ` ${rem}m` : ''}+`
+          : `Inactivo ${mins}m+`,
+      tone: 'danger',
+    };
+  }
+  const timeText =
+    mins < 60 ? `${mins} min` : `${Math.floor(mins / 60)}h ${mins % 60}m`;
+  return {
+    label: `Sin pedido: ${timeText}`,
+    tone: mins >= Math.max(15, timeoutMinutes - 30) ? 'warn' : 'neutral',
+  };
+}
+
 export function DriversRealtimePanel({
   drivers,
   orders,
+  nowMs = 0,
+  inactivityConfig = DEFAULT_INACTIVITY_CONFIG,
+  activityMap = {},
+  driverEmailsById = {},
+  onToggleAutoInactivity,
+  onDisconnectDriver,
+  onDisconnectInactiveBatch,
+  onCredentialsUpdated,
   onChanged,
 }: DriversRealtimePanelProps) {
   const [demoMode] = useState<boolean>(() => isDemoMode());
@@ -56,6 +120,18 @@ export function DriversRealtimePanel({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [feedbackMsg, setFeedbackMsg] = useState<string | null>(null);
 
+  const [newlyCreatedAccess, setNewlyCreatedAccess] = useState<{
+    fullName: string;
+    email: string | null;
+    password: string | null;
+    phone: string | null;
+  } | null>(null);
+  const [copiedNewAccess, setCopiedNewAccess] = useState<boolean>(false);
+
+  const [credentialsDriver, setCredentialsDriver] = useState<Profile | null>(
+    null
+  );
+
   const [editingCommissionId, setEditingCommissionId] = useState<string | null>(
     null
   );
@@ -69,6 +145,10 @@ export function DriversRealtimePanel({
   const [savingNameId, setSavingNameId] = useState<string | null>(null);
 
   const [togglingActiveId, setTogglingActiveId] = useState<string | null>(null);
+  const [disconnectingId, setDisconnectingId] = useState<string | null>(null);
+  const [togglingAutoInactivity, setTogglingAutoInactivity] =
+    useState<boolean>(false);
+  const [disconnectingBatch, setDisconnectingBatch] = useState<boolean>(false);
   const [confirmEndDay, setConfirmEndDay] = useState<boolean>(false);
   const [endingDay, setEndingDay] = useState<boolean>(false);
 
@@ -110,6 +190,21 @@ export function DriversRealtimePanel({
   const suspendedCount = drivers.filter((d) => !d.is_active).length;
   const hasAnyActiveDriver = drivers.some((d) => d.is_active);
 
+  const timeoutMs = inactivityConfig.timeout_minutes * 60_000;
+  const overdueInactiveDrivers =
+    nowMs > 0
+      ? drivers.filter((d) => {
+          if (classifyDriver(d) !== 'available') return false;
+          const idleMs = computeDriverIdleMs(
+            d.id,
+            activityMap[d.id],
+            orders,
+            nowMs
+          );
+          return idleMs !== null && idleMs >= timeoutMs;
+        })
+      : [];
+
   const showToast = (msg: string) => {
     setFeedbackMsg(msg);
     window.setTimeout(() => {
@@ -128,7 +223,9 @@ export function DriversRealtimePanel({
 
     if (!demoMode) {
       if (!email.trim() || !email.includes('@')) {
-        setErrorMsg('Ingresa un correo electrónico válido para que el repartidor inicie sesión.');
+        setErrorMsg(
+          'Ingresa un correo electrónico válido para que el repartidor inicie sesión.'
+        );
         return;
       }
       if (password.length < 6) {
@@ -143,16 +240,27 @@ export function DriversRealtimePanel({
       return;
     }
 
+    const submittedEmail = email.trim().toLowerCase() || null;
+    const submittedPassword = password || null;
+    const submittedPhone = phone.trim() || null;
+
     setCreating(true);
     try {
       const created = await createDriver({
         full_name: fullName.trim(),
-        email: email.trim() || null,
-        password: password || undefined,
-        phone: phone.trim() || null,
+        email: submittedEmail,
+        password: submittedPassword || undefined,
+        phone: submittedPhone,
         vehicle_plate: vehiclePlate.trim().toUpperCase() || null,
         commission_rate: pct / 100,
       });
+      setNewlyCreatedAccess({
+        fullName: created.full_name,
+        email: created.email || submittedEmail,
+        password: submittedPassword,
+        phone: submittedPhone,
+      });
+      setCopiedNewAccess(false);
       setFullName('');
       setEmail('');
       setPassword('');
@@ -170,6 +278,27 @@ export function DriversRealtimePanel({
       );
     } finally {
       setCreating(false);
+    }
+  };
+
+  const handleCopyCreatedAccess = async () => {
+    if (!newlyCreatedAccess) return;
+    const text = [
+      `Hola ${newlyCreatedAccess.fullName}, estos son tus datos de acceso a Mensajería Nexa:`,
+      newlyCreatedAccess.email ? `Correo: ${newlyCreatedAccess.email}` : null,
+      newlyCreatedAccess.password
+        ? `Contraseña: ${newlyCreatedAccess.password}`
+        : null,
+      'App web / descarga: https://domicilios-pwa.vercel.app/login',
+    ]
+      .filter(Boolean)
+      .join('\n');
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedNewAccess(true);
+      window.setTimeout(() => setCopiedNewAccess(false), 2500);
+    } catch {
+      // Ignorar si clipboard no está disponible
     }
   };
 
@@ -254,6 +383,70 @@ export function DriversRealtimePanel({
       );
     } finally {
       setTogglingActiveId(null);
+    }
+  };
+
+  const handleDisconnectSingle = async (driver: Profile) => {
+    if (!onDisconnectDriver || disconnectingId) return;
+    setErrorMsg(null);
+    setDisconnectingId(driver.id);
+    try {
+      await onDisconnectDriver(driver.id, 'manual_admin');
+      showToast(
+        `${driver.full_name} fue desconectado y recibió una notificación.`
+      );
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : 'No fue posible desconectar al repartidor.'
+      );
+    } finally {
+      setDisconnectingId(null);
+    }
+  };
+
+  const handleToggleInactivitySwitch = async () => {
+    if (!onToggleAutoInactivity || togglingAutoInactivity) return;
+    setErrorMsg(null);
+    setTogglingAutoInactivity(true);
+    try {
+      await onToggleAutoInactivity();
+      showToast(
+        inactivityConfig.auto_enabled
+          ? 'Desconexión por inactividad cambiada a modo manual.'
+          : 'Desconexión automática (2 horas sin pedido) activada.'
+      );
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : 'No fue posible cambiar el modo de inactividad.'
+      );
+    } finally {
+      setTogglingAutoInactivity(false);
+    }
+  };
+
+  const handleBatchDisconnectInactive = async () => {
+    if (!onDisconnectInactiveBatch || disconnectingBatch) return;
+    setErrorMsg(null);
+    setDisconnectingBatch(true);
+    try {
+      const count = await onDisconnectInactiveBatch();
+      showToast(
+        count > 0
+          ? `${count} repartidor(es) inactivo(s) desconectados y notificados.`
+          : 'No había repartidores con 2h sin tomar pedidos.'
+      );
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : 'No fue posible desconectar repartidores inactivos.'
+      );
+    } finally {
+      setDisconnectingBatch(false);
     }
   };
 
@@ -391,6 +584,68 @@ export function DriversRealtimePanel({
         </div>
       )}
 
+      {/* Control de desconexión por inactividad (2 horas sin tomar pedidos) */}
+      <div className="shrink-0 rounded-xl border border-slate-200 bg-slate-50 p-2.5 flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2 min-w-0">
+          <div className="w-7 h-7 rounded-lg bg-amber-100 border border-amber-300 text-[#78350F] flex items-center justify-center shrink-0">
+            <Clock className="w-3.5 h-3.5" />
+          </div>
+          <div className="min-w-0">
+            <p className="text-xs font-extrabold text-[#0F172A] leading-tight">
+              Inactividad ({Math.round(inactivityConfig.timeout_minutes / 60)}h
+              sin pedido)
+            </p>
+            <p className="text-[11px] font-semibold text-slate-600 leading-tight">
+              {inactivityConfig.auto_enabled
+                ? 'Automática activa y manual'
+                : 'Solo desconexión manual'}
+            </p>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2 shrink-0">
+          {overdueInactiveDrivers.length > 0 && (
+            <button
+              type="button"
+              disabled={disconnectingBatch || !onDisconnectInactiveBatch}
+              onClick={() => void handleBatchDisconnectInactive()}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#D97706] hover:bg-amber-700 text-white text-[11px] font-extrabold cursor-pointer disabled:opacity-60 transition-colors"
+              title="Desconectar ahora a los repartidores disponibles con 2h+ sin pedido y enviarles notificación"
+            >
+              <PowerOff className="w-3 h-3" />
+              {disconnectingBatch
+                ? 'Desconectando...'
+                : `Desconectar inactivos (${overdueInactiveDrivers.length})`}
+            </button>
+          )}
+
+          <button
+            type="button"
+            role="switch"
+            aria-checked={inactivityConfig.auto_enabled}
+            aria-label="Activar o desactivar desconexión automática por 2 horas de inactividad"
+            disabled={togglingAutoInactivity || !onToggleAutoInactivity}
+            onClick={() => void handleToggleInactivitySwitch()}
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-extrabold border cursor-pointer disabled:opacity-60 transition-colors ${
+              inactivityConfig.auto_enabled
+                ? 'bg-emerald-100 border-emerald-400 text-[#065F46]'
+                : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-100'
+            }`}
+          >
+            <span
+              className={`w-2 h-2 rounded-full ${
+                inactivityConfig.auto_enabled ? 'bg-[#059669]' : 'bg-slate-400'
+              }`}
+            />
+            {togglingAutoInactivity
+              ? 'Guardando...'
+              : inactivityConfig.auto_enabled
+              ? 'Auto: ON'
+              : 'Auto: OFF'}
+          </button>
+        </div>
+      </div>
+
       {errorMsg && (
         <div
           role="alert"
@@ -408,6 +663,92 @@ export function DriversRealtimePanel({
         >
           <CheckCircle2 className="w-4 h-4 text-[#059669] shrink-0" />
           <span>{feedbackMsg}</span>
+        </div>
+      )}
+
+      {newlyCreatedAccess && (
+        <div className="rounded-2xl bg-emerald-50 border-2 border-[#059669] p-3.5 space-y-2.5 shrink-0">
+          <div className="flex items-start justify-between gap-2">
+            <div>
+              <p className="text-xs font-extrabold text-[#065F46]">
+                Acceso creado para {newlyCreatedAccess.fullName}
+              </p>
+              <p className="text-[11px] font-semibold text-emerald-900">
+                Guarda o comparte estos datos ahora; la contraseña queda
+                cifrada en el sistema.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setNewlyCreatedAccess(null)}
+              aria-label="Cerrar resumen de acceso"
+              className="p-1 rounded-lg text-emerald-800 hover:bg-emerald-100 cursor-pointer shrink-0"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          <div className="rounded-xl bg-white border border-emerald-200 p-2.5 text-xs space-y-1">
+            {newlyCreatedAccess.email && (
+              <p className="font-bold text-[#0F172A] break-all">
+                <span className="text-slate-500 font-semibold">Correo: </span>
+                {newlyCreatedAccess.email}
+              </p>
+            )}
+            {newlyCreatedAccess.password && (
+              <p className="font-mono font-bold text-[#0F172A] break-all">
+                <span className="font-sans text-slate-500 font-semibold">
+                  Contraseña:{' '}
+                </span>
+                {newlyCreatedAccess.password}
+              </p>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void handleCopyCreatedAccess()}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white hover:bg-emerald-100 border border-emerald-400 text-[#065F46] text-xs font-extrabold cursor-pointer transition-colors"
+            >
+              {copiedNewAccess ? (
+                <Check className="w-3.5 h-3.5 text-[#059669]" />
+              ) : (
+                <Copy className="w-3.5 h-3.5" />
+              )}
+              {copiedNewAccess ? 'Acceso copiado' : 'Copiar acceso'}
+            </button>
+
+            {(() => {
+              const waMessage = [
+                `Hola ${newlyCreatedAccess.fullName}, estos son tus datos de acceso a Mensajería Nexa:`,
+                newlyCreatedAccess.email
+                  ? `Correo: ${newlyCreatedAccess.email}`
+                  : null,
+                newlyCreatedAccess.password
+                  ? `Contraseña: ${newlyCreatedAccess.password}`
+                  : null,
+                'App web / descarga: https://domicilios-pwa.vercel.app/login',
+              ]
+                .filter(Boolean)
+                .join('\n');
+              const waHref = newlyCreatedAccess.phone
+                ? buildWhatsAppUrl(newlyCreatedAccess.phone, waMessage)
+                : `https://wa.me/?text=${encodeURIComponent(waMessage)}`;
+
+              return (
+                <a
+                  href={waHref}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#059669] hover:bg-[#047857] text-white text-xs font-extrabold transition-colors"
+                >
+                  <MessageCircle className="w-3.5 h-3.5" />
+                  Enviar por WhatsApp
+                </a>
+              );
+            })()}
+          </div>
         </div>
       )}
 
@@ -573,6 +914,20 @@ export function DriversRealtimePanel({
           const isEditing = editingCommissionId === driver.id;
           const isEditingName = editingNameId === driver.id;
           const isSuspended = !driver.is_active;
+          const driverEmail = driverEmailsById[driver.id] || driver.email || null;
+          const idleMs =
+            state === 'available' && nowMs > 0
+              ? computeDriverIdleMs(
+                  driver.id,
+                  activityMap[driver.id],
+                  orders,
+                  nowMs
+                )
+              : null;
+          const idleInfo =
+            idleMs !== null
+              ? formatIdleLabel(idleMs, inactivityConfig.timeout_minutes)
+              : null;
 
           return (
             <div
@@ -646,6 +1001,20 @@ export function DriversRealtimePanel({
                         Conectado (Disponible)
                       </span>
                     )}
+                    {state === 'available' && idleInfo && (
+                      <span
+                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-extrabold border ${
+                          idleInfo.tone === 'danger'
+                            ? 'bg-red-100 text-[#991B1B] border-red-400'
+                            : idleInfo.tone === 'warn'
+                            ? 'bg-amber-100 text-[#78350F] border-amber-400'
+                            : 'bg-white text-slate-700 border-slate-300'
+                        }`}
+                      >
+                        <Clock className="w-3 h-3" />
+                        {idleInfo.label}
+                      </span>
+                    )}
                     {state === 'busy' && (
                       <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-extrabold bg-amber-100 text-[#78350F] border border-amber-400">
                         <span className="w-2 h-2 rounded-full bg-[#D97706]" />
@@ -714,6 +1083,31 @@ export function DriversRealtimePanel({
                     </button>
                   )}
 
+                  <button
+                    type="button"
+                    onClick={() => setCredentialsDriver(driver)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-white hover:bg-slate-100 border border-slate-300 text-xs font-extrabold text-[#0F172A] cursor-pointer transition-colors"
+                    title="Ver correo y cambiar contraseña del repartidor"
+                  >
+                    <KeyRound className="w-3 h-3 text-slate-700" />
+                    Acceso
+                  </button>
+
+                  {state === 'available' && (
+                    <button
+                      type="button"
+                      disabled={disconnectingId === driver.id || !onDisconnectDriver}
+                      onClick={() => void handleDisconnectSingle(driver)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-300 text-[#78350F] text-xs font-extrabold cursor-pointer disabled:opacity-60 transition-colors"
+                      title="Desconectar al repartidor ahora y enviarle una notificación"
+                    >
+                      <PowerOff className="w-3.5 h-3.5 text-[#D97706]" />
+                      {disconnectingId === driver.id
+                        ? 'Desconectando...'
+                        : 'Desconectar'}
+                    </button>
+                  )}
+
                   {isSuspended ? (
                     <button
                       type="button"
@@ -744,9 +1138,9 @@ export function DriversRealtimePanel({
                 </div>
               </div>
 
-              {/* Teléfono y última actualización GPS */}
+              {/* Teléfono, correo y última actualización GPS */}
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-700 pt-0.5">
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2 min-w-0">
                   <span className="inline-flex items-center gap-1 font-semibold">
                     <Phone className="w-3.5 h-3.5 text-slate-500" />
                     {driver.phone || 'Sin teléfono'}
@@ -762,6 +1156,10 @@ export function DriversRealtimePanel({
                       WA
                     </a>
                   )}
+                  <span className="inline-flex items-center gap-1 font-semibold text-slate-600 break-all">
+                    <Mail className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                    {driverEmail || 'Sin correo'}
+                  </span>
                 </div>
 
                 <div className="flex items-center gap-1.5">
@@ -809,6 +1207,22 @@ export function DriversRealtimePanel({
           Descargar APK
         </a>
       </div>
+
+      <DriverCredentialsModal
+        open={Boolean(credentialsDriver)}
+        driver={credentialsDriver}
+        currentEmail={
+          credentialsDriver
+            ? driverEmailsById[credentialsDriver.id] ||
+              credentialsDriver.email ||
+              null
+            : null
+        }
+        onClose={() => setCredentialsDriver(null)}
+        onSaved={(updated) => {
+          onCredentialsUpdated?.(updated);
+        }}
+      />
     </section>
   );
 }
