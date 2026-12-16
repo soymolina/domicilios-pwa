@@ -376,16 +376,30 @@ export function AdminsManagerModal({
                           : 'border-slate-200 bg-white'
                       }`}
                     >
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div
+                          className={
+                            isEditingThis
+                              ? 'min-w-0 w-full basis-full'
+                              : 'min-w-[160px] flex-1'
+                          }
+                        >
                           {isEditingThis ? (
                             <div className="flex items-center gap-1.5">
                               <input
                                 type="text"
                                 value={editingName}
                                 onChange={(e) => setEditingName(e.target.value)}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') {
+                                    e.preventDefault();
+                                    void handleSaveName(adm);
+                                  } else if (e.key === 'Escape') {
+                                    setEditingId(null);
+                                  }
+                                }}
                                 aria-label={`Editar nombre de ${adm.full_name}`}
-                                className="w-full px-2.5 py-1 rounded-lg border-2 border-[#059669] bg-white text-sm font-bold text-[#0F172A] focus:outline-none"
+                                className="min-w-0 flex-1 px-2.5 py-1.5 rounded-lg border-2 border-[#059669] bg-white text-sm font-bold text-[#0F172A] focus:outline-none"
                                 autoFocus
                               />
                               <button
@@ -395,7 +409,7 @@ export function AdminsManagerModal({
                                 className="p-1.5 rounded-lg bg-[#059669] text-white cursor-pointer disabled:opacity-60 shrink-0"
                                 title="Guardar nombre"
                               >
-                                <Check className="w-3.5 h-3.5" />
+                                <Check className="w-4 h-4" />
                               </button>
                               <button
                                 type="button"
@@ -403,7 +417,7 @@ export function AdminsManagerModal({
                                 className="p-1.5 rounded-lg bg-slate-100 text-slate-700 cursor-pointer shrink-0"
                                 title="Cancelar"
                               >
-                                <X className="w-3.5 h-3.5" />
+                                <X className="w-4 h-4" />
                               </button>
                             </div>
                           ) : (

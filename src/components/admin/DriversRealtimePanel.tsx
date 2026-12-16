@@ -981,15 +981,29 @@ export function DriversRealtimePanel({
               }`}
             >
               <div className="flex flex-wrap items-start justify-between gap-2">
-                <div className="space-y-1 min-w-0 flex-1">
+                <div
+                  className={
+                    isEditingName
+                      ? 'space-y-1.5 w-full basis-full'
+                      : 'space-y-1 min-w-[140px] flex-1'
+                  }
+                >
                   {isEditingName ? (
                     <div className="flex items-center gap-1.5">
                       <input
                         type="text"
                         value={editingNameValue}
                         onChange={(e) => setEditingNameValue(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            void handleSaveName(driver);
+                          } else if (e.key === 'Escape') {
+                            setEditingNameId(null);
+                          }
+                        }}
                         aria-label={`Editar nombre de ${driver.full_name}`}
-                        className="w-full max-w-[200px] px-2.5 py-1 rounded-lg border-2 border-[#059669] bg-white text-sm font-bold text-[#0F172A] focus:outline-none"
+                        className="min-w-0 flex-1 px-2.5 py-1.5 rounded-lg border-2 border-[#059669] bg-white text-sm font-bold text-[#0F172A] focus:outline-none"
                         autoFocus
                       />
                       <button
@@ -999,7 +1013,7 @@ export function DriversRealtimePanel({
                         className="p-1.5 rounded-lg bg-[#059669] text-white cursor-pointer disabled:opacity-60 shrink-0"
                         title="Guardar nombre"
                       >
-                        <Check className="w-3.5 h-3.5" />
+                        <Check className="w-4 h-4" />
                       </button>
                       <button
                         type="button"
@@ -1007,7 +1021,7 @@ export function DriversRealtimePanel({
                         className="p-1.5 rounded-lg bg-slate-100 text-slate-700 cursor-pointer shrink-0"
                         title="Cancelar"
                       >
-                        <X className="w-3.5 h-3.5" />
+                        <X className="w-4 h-4" />
                       </button>
                     </div>
                   ) : (
