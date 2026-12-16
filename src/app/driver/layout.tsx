@@ -130,7 +130,7 @@ function DriverLayoutShell({ children }: { children: React.ReactNode }) {
 
             <div className="mt-5 border-t border-slate-200 pt-4 flex flex-col gap-2.5">
               <Link
-                href="/login"
+                href="/login?switch=1"
                 className="flex min-h-[52px] w-full items-center justify-center gap-2 rounded-2xl bg-slate-900 px-4 py-3 text-base font-extrabold text-white transition hover:bg-slate-800"
               >
                 <LogIn className="h-5 w-5" />

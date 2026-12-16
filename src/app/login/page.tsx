@@ -35,6 +35,7 @@ export default function LoginPage() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [loadingAction, setLoadingAction] = useState<string | null>(null);
+  const [checkingSession, setCheckingSession] = useState<boolean>(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [statusToast, setStatusToast] = useState<string | null>(null);
   const [inactivityNotice, setInactivityNotice] = useState(false);
@@ -50,36 +51,65 @@ export default function LoginPage() {
 
   useEffect(() => {
     let active = true;
-    Promise.all([getCurrentProfile(), getDrivers()]).then(
-      ([profile, driverList]) => {
+    const params =
+      typeof window !== 'undefined'
+        ? new URLSearchParams(window.location.search)
+        : null;
+    const allowSwitch = params?.get('switch') === '1';
+
+    Promise.all([
+      getCurrentProfile(),
+      demoActive ? getDrivers() : Promise.resolve<Profile[]>([]),
+    ])
+      .then(([profile, driverList]) => {
         if (!active) return;
+        if (profile && !allowSwitch) {
+          router.replace(profile.role === 'admin' ? '/admin' : '/driver');
+          return;
+        }
         setCurrentUser(profile);
         setDrivers(driverList);
-        if (
-          typeof window !== 'undefined' &&
-          !profile &&
-          new URLSearchParams(window.location.search).get('reason') ===
-            'inactivity'
-        ) {
+        if (!profile && params?.get('reason') === 'inactivity') {
           setInactivityNotice(true);
         }
-      }
-    );
+        setCheckingSession(false);
+      })
+      .catch(() => {
+        if (!active) return;
+        setCheckingSession(false);
+      });
+
     const unsubscribe = subscribeRealtime(() => {
-      void refreshData();
+      Promise.all([
+        getCurrentProfile(),
+        demoActive ? getDrivers() : Promise.resolve<Profile[]>([]),
+      ])
+        .then(([profile, driverList]) => {
+          if (!active) return;
+          if (profile && !allowSwitch) {
+            router.replace(profile.role === 'admin' ? '/admin' : '/driver');
+            return;
+          }
+          setCurrentUser(profile);
+          setDrivers(driverList);
+        })
+        .catch(() => {
+          // Ignorar errores transitorios de sincronización
+        });
     });
+
     return () => {
       active = false;
       unsubscribe();
     };
-  }, []);
+  }, [demoActive, router]);
 
   const handleEnterAdminDemo = async () => {
     setErrorMsg(null);
     setLoadingAction('admin-demo');
     try {
       await loginDemoAsAdmin();
-      router.push('/admin');
+      router.replace('/admin');
     } catch (err) {
       setErrorMsg(
         err instanceof Error ? err.message : 'No fue posible iniciar modo Admin Demo'
@@ -93,7 +123,7 @@ export default function LoginPage() {
     setLoadingAction(`driver-${driverId}`);
     try {
       await loginDemoAsDriver(driverId);
-      router.push('/driver');
+      router.replace('/driver');
     } catch (err) {
       setErrorMsg(
         err instanceof Error
@@ -133,7 +163,7 @@ export default function LoginPage() {
         setLoadingAction(null);
         return;
       }
-      router.push(profile.role === 'admin' ? '/admin' : '/driver');
+      router.replace(profile.role === 'admin' ? '/admin' : '/driver');
     } catch (err) {
       setErrorMsg(
         err instanceof Error ? err.message : 'Error al iniciar sesión.'
@@ -141,6 +171,24 @@ export default function LoginPage() {
       setLoadingAction(null);
     }
   };
+
+  if (checkingSession) {
+    return (
+      <main className="min-h-screen bg-[#F8FAFC] text-[#0F172A] px-4 py-10 flex items-center justify-center">
+        <div className="w-full max-w-sm rounded-3xl border-2 border-slate-200 bg-white p-6 text-center shadow-sm space-y-3">
+          <div className="mx-auto flex h-14 w-14 animate-pulse items-center justify-center rounded-2xl bg-[#059669] text-white shadow-sm">
+            <Bike className="h-8 w-8" strokeWidth={2.4} />
+          </div>
+          <h1 className="text-lg font-extrabold text-[#0F172A]">
+            Mensajería Nexa
+          </h1>
+          <p className="text-sm font-bold text-slate-600">
+            Abriendo tu sesión...
+          </p>
+        </div>
+      </main>
+    );
+  }
 
   return (
     <main className="min-h-screen bg-[#F8FAFC] text-[#0F172A] py-8 px-4 sm:px-6 lg:px-8 flex flex-col justify-center">
@@ -180,7 +228,7 @@ export default function LoginPage() {
           </div>
         </header>
 
-        {/* Sesión activa actual (acceso directo si ya ingresó en esta pestaña) */}
+        {/* Sesión activa actual (acceso directo si ingresó con ?switch=1) */}
         {currentUser && (
           <div className="bg-emerald-50 border-2 border-[#059669] rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="flex items-center gap-3">
@@ -197,7 +245,7 @@ export default function LoginPage() {
             <button
               type="button"
               onClick={() =>
-                router.push(currentUser.role === 'admin' ? '/admin' : '/driver')
+                router.replace(currentUser.role === 'admin' ? '/admin' : '/driver')
               }
               className="inline-flex items-center justify-center gap-2 px-5 py-3 rounded-xl bg-[#059669] hover:bg-[#047857] text-white font-extrabold text-sm shadow-sm cursor-pointer transition-colors"
             >

@@ -220,7 +220,7 @@ export default function AdminLayout({
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
               <Link
-                href="/login"
+                href="/login?switch=1"
                 className="inline-flex items-center justify-center gap-2 px-4 py-3.5 rounded-xl bg-[#0F172A] hover:bg-slate-800 text-white font-extrabold text-sm text-center transition-colors"
               >
                 <LogIn className="w-4 h-4" />
@@ -359,7 +359,7 @@ export default function AdminLayout({
             </button>
 
             <Link
-              href="/login"
+              href="/login?switch=1"
               className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border-2 border-slate-300 bg-slate-50 hover:bg-slate-100 text-slate-800 text-xs font-extrabold transition-colors"
             >
               <LogIn className="w-3.5 h-3.5" />
