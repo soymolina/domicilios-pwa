@@ -44,6 +44,36 @@ export function isCapacitorNative(): boolean {
   }
 }
 
+export function isInstalledAppContext(): boolean {
+  if (typeof window === 'undefined') return false;
+  if (isCapacitorNative()) return true;
+
+  try {
+    if (
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(display-mode: standalone)').matches
+    ) {
+      return true;
+    }
+
+    const nav = window.navigator as Navigator & { standalone?: boolean };
+    if (nav.standalone === true) {
+      return true;
+    }
+
+    if (
+      typeof document !== 'undefined' &&
+      document.referrer.startsWith('android-app://')
+    ) {
+      return true;
+    }
+  } catch {
+    // Ignorar si el navegador restringe matchMedia o referrer
+  }
+
+  return false;
+}
+
 function normalizePermissionState(raw?: string): PermissionValue {
   if (raw === 'granted') return 'granted';
   if (raw === 'denied') return 'denied';

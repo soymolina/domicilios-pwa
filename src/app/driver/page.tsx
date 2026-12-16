@@ -322,6 +322,7 @@ function DriverHomeWorkspace({
 
   const [collisionAlert, setCollisionAlert] = useState<string | null>(null);
   const [feedbackToast, setFeedbackToast] = useState<string | null>(null);
+  const [measuredSheetHeight, setMeasuredSheetHeight] = useState<number>(0);
 
   const driverRef = useRef(driver);
   const autoAcceptRef = useRef(autoAccept);
@@ -333,6 +334,7 @@ function DriverHomeWorkspace({
 
   const syncSeqRef = useRef<number>(0);
   const tickInFlightRef = useRef<boolean>(false);
+  const bottomSheetRef = useRef<HTMLDivElement | null>(null);
   const autoAcceptAttemptedRef = useRef<Set<string>>(new Set());
   const alertedPromptKeysRef = useRef<Set<string>>(new Set());
   const toastTimerRef = useRef<number | null>(null);
@@ -1319,15 +1321,47 @@ function DriverHomeWorkspace({
       )
     : 30;
 
-  const mapBottomPaddingPx =
+  const fallbackBottomPaddingPx =
     showAutoAssignedSheet || showManualOfferSheet
-      ? 475
+      ? 345
       : activeOrder && !activeSheetCollapsed
-        ? 530
-        : 145;
+        ? 420
+        : 125;
+
+  const mapBottomPaddingPx =
+    measuredSheetHeight > 0
+      ? measuredSheetHeight + 16
+      : fallbackBottomPaddingPx;
 
   const isOnlineMapHome =
     activeView === 'home' && driver.is_online && !isSuspended;
+
+  useEffect(() => {
+    if (!isOnlineMapHome) return;
+    const el = bottomSheetRef.current;
+    if (!el) return;
+
+    const measure = () => {
+      const nextH = Math.round(el.getBoundingClientRect().height);
+      if (nextH > 0) {
+        setMeasuredSheetHeight((prev) =>
+          Math.abs(prev - nextH) >= 4 ? nextH : prev
+        );
+      }
+    };
+
+    const rafId = window.requestAnimationFrame(measure);
+    let observer: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      observer = new ResizeObserver(measure);
+      observer.observe(el);
+    }
+
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      observer?.disconnect();
+    };
+  }, [isOnlineMapHome]);
 
   return (
     <div
@@ -1640,7 +1674,7 @@ function DriverHomeWorkspace({
           )}
 
           {/* CAPA INFERIOR SOBRE EL MAPA */}
-          <div className="absolute inset-x-0 bottom-0 z-20">
+          <div ref={bottomSheetRef} className="absolute inset-x-0 bottom-0 z-20">
             {showAutoAssignedSheet && activeOrder ? (
               <IncomingOrderSheet
                 mode="auto_assigned"

@@ -26,6 +26,7 @@ import {
   signInWithPassword,
   subscribeRealtime,
 } from '@/lib/dataService';
+import { isInstalledAppContext } from '@/lib/nativeBridge';
 
 export default function LoginPage() {
   const router = useRouter();
@@ -36,6 +37,7 @@ export default function LoginPage() {
   const [password, setPassword] = useState('');
   const [loadingAction, setLoadingAction] = useState<string | null>(null);
   const [checkingSession, setCheckingSession] = useState<boolean>(true);
+  const [hideApkDownload, setHideApkDownload] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [statusToast, setStatusToast] = useState<string | null>(null);
   const [inactivityNotice, setInactivityNotice] = useState(false);
@@ -72,10 +74,12 @@ export default function LoginPage() {
         if (!profile && params?.get('reason') === 'inactivity') {
           setInactivityNotice(true);
         }
+        setHideApkDownload(isInstalledAppContext());
         setCheckingSession(false);
       })
       .catch(() => {
         if (!active) return;
+        setHideApkDownload(isInstalledAppContext());
         setCheckingSession(false);
       });
 
@@ -209,23 +213,27 @@ export default function LoginPage() {
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 self-start sm:self-center">
-            {demoActive && (
-              <span className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs sm:text-sm font-bold bg-amber-50 text-[#B45309] border-2 border-amber-300">
-                <span className="w-2.5 h-2.5 rounded-full bg-[#D97706]" />
-                Modo Demo en Vivo Activo
-              </span>
-            )}
-            <a
-              href="/downloads/MensajeriaNexa-Repartidor.apk"
-              download="MensajeriaNexa-Repartidor.apk"
-              className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl border-2 border-[#059669] bg-emerald-50 hover:bg-emerald-100 text-[#065F46] text-xs sm:text-sm font-extrabold transition-colors"
-            >
-              <Smartphone className="w-4 h-4 text-[#059669]" />
-              <span>Descargar App Android (.apk)</span>
-              <Download className="w-3.5 h-3.5" />
-            </a>
-          </div>
+          {(demoActive || !hideApkDownload) && (
+            <div className="flex flex-wrap items-center gap-2 self-start sm:self-center">
+              {demoActive && (
+                <span className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs sm:text-sm font-bold bg-amber-50 text-[#B45309] border-2 border-amber-300">
+                  <span className="w-2.5 h-2.5 rounded-full bg-[#D97706]" />
+                  Modo Demo en Vivo Activo
+                </span>
+              )}
+              {!hideApkDownload && (
+                <a
+                  href="/downloads/MensajeriaNexa-Repartidor.apk"
+                  download="MensajeriaNexa-Repartidor.apk"
+                  className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl border-2 border-[#059669] bg-emerald-50 hover:bg-emerald-100 text-[#065F46] text-xs sm:text-sm font-extrabold transition-colors"
+                >
+                  <Smartphone className="w-4 h-4 text-[#059669]" />
+                  <span>Descargar App Android (.apk)</span>
+                  <Download className="w-3.5 h-3.5" />
+                </a>
+              )}
+            </div>
+          )}
         </header>
 
         {/* Sesión activa actual (acceso directo si ingresó con ?switch=1) */}

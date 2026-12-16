@@ -264,6 +264,24 @@ function syncDriverRouteLayer(
   });
 }
 
+function computeFocusFitPadding(
+  containerHeight: number,
+  bottomPaddingPx: number
+): { top: number; left: number; right: number; bottom: number } {
+  const safeHeight = Math.max(320, containerHeight);
+  const maxBottom = Math.max(100, safeHeight - 200 - 64);
+  const safeBottom = Math.max(
+    80,
+    Math.min(Math.round(bottomPaddingPx), maxBottom)
+  );
+  return {
+    top: 64,
+    left: 28,
+    right: 28,
+    bottom: safeBottom,
+  };
+}
+
 export default function DriverLiveMap({
   driver,
   livePosition,
@@ -420,6 +438,8 @@ export default function DriverLiveMap({
     map.setStyle(MAP_STYLES[mapTheme], { diff: false });
   }, [mapTheme]);
 
+  const hasFocusOrder = Boolean(focusOrder);
+
   // Posición en vivo del repartidor + seguimiento suave de cámara cuando no hay ruta enfocada
   useEffect(() => {
     const map = mapRef.current;
@@ -437,11 +457,19 @@ export default function DriverLiveMap({
       selfMarkerRef.current.setLngLat([currentCenter.lng, currentCenter.lat]);
     }
 
-    if (followingRef.current && !focusOrderRef.current) {
+    if (followingRef.current && !hasFocusOrder) {
+      const containerHeight = wrapperRef.current?.clientHeight || 760;
+      const safeBottom = Math.max(
+        80,
+        Math.min(
+          Math.round(bottomPaddingPx),
+          Math.max(100, containerHeight - 200)
+        )
+      );
       map.easeTo({
         center: [currentCenter.lng, currentCenter.lat],
         zoom: Math.max(map.getZoom(), 15),
-        padding: { top: 64, left: 0, right: 0, bottom: bottomPaddingPx },
+        padding: { top: 64, left: 0, right: 0, bottom: safeBottom },
         duration: 700,
       });
     }
@@ -450,6 +478,7 @@ export default function DriverLiveMap({
     currentCenter.lng,
     currentCenter.simulated,
     bottomPaddingPx,
+    hasFocusOrder,
   ]);
 
   // Pines de pedido enfocado / disponibles + ruta + capa de calor
@@ -538,7 +567,8 @@ export default function DriverLiveMap({
     }
 
     // Encuadre automático de la ruta encima de la hoja inferior cuando cambia focusOrder o bottomPaddingPx
-    const fitKey = focusOrder ? `${focusOrder.id}:${bottomPaddingPx}` : null;
+    const paddedBucket = Math.round(bottomPaddingPx / 8) * 8;
+    const fitKey = focusOrder ? `${focusOrder.id}:${paddedBucket}` : null;
     if (!focusOrder) {
       lastFittedKeyRef.current = null;
     } else if (fitKey !== lastFittedKeyRef.current) {
@@ -574,20 +604,13 @@ export default function DriverLiveMap({
 
       if (pointCount >= 2) {
         const containerHeight = wrapperRef.current?.clientHeight || 760;
-        const safeBottomPadding = Math.max(
-          80,
-          Math.min(bottomPaddingPx, Math.max(140, containerHeight - 165))
-        );
         try {
           map.fitBounds(bounds, {
-            padding: {
-              top: 76,
-              left: 44,
-              right: 44,
-              bottom: safeBottomPadding,
-            },
-            maxZoom: 15.5,
-            duration: 550,
+            padding: computeFocusFitPadding(containerHeight, bottomPaddingPx),
+            absolutePadding: true,
+            linear: true,
+            maxZoom: 16.2,
+            duration: 500,
           });
         } catch {
           // Evitar fallo si el contenedor todavía está midiendo
@@ -609,6 +632,8 @@ export default function DriverLiveMap({
     const map = mapRef.current;
     if (!map) return;
 
+    const containerHeight = wrapperRef.current?.clientHeight || 760;
+
     if (focusOrder) {
       const bounds = new LngLatBounds();
       let points = 0;
@@ -629,29 +654,28 @@ export default function DriverLiveMap({
         points += 1;
       }
       if (points >= 2) {
-        const containerHeight = wrapperRef.current?.clientHeight || 760;
-        const safeBottomPadding = Math.max(
-          80,
-          Math.min(bottomPaddingPx, Math.max(140, containerHeight - 165))
-        );
         map.fitBounds(bounds, {
-          padding: {
-            top: 76,
-            left: 44,
-            right: 44,
-            bottom: safeBottomPadding,
-          },
-          maxZoom: 15.5,
-          duration: 550,
+          padding: computeFocusFitPadding(containerHeight, bottomPaddingPx),
+          absolutePadding: true,
+          linear: true,
+          maxZoom: 16.2,
+          duration: 500,
         });
         return;
       }
     }
 
+    const safeBottom = Math.max(
+      80,
+      Math.min(
+        Math.round(bottomPaddingPx),
+        Math.max(100, containerHeight - 200)
+      )
+    );
     map.flyTo({
       center: [currentCenter.lng, currentCenter.lat],
       zoom: 15.5,
-      padding: { top: 64, left: 0, right: 0, bottom: bottomPaddingPx },
+      padding: { top: 64, left: 0, right: 0, bottom: safeBottom },
       duration: 600,
     });
   };
