@@ -2,6 +2,7 @@
 
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  LngLatBounds,
   Map as MapLibreMap,
   Marker,
   NavigationControl,
@@ -191,6 +192,7 @@ export default function PickupMapPicker({
   const mapRef = useRef<MapLibreMap | null>(null);
   const markersRef = useRef<Marker[]>([]);
   const appliedThemeRef = useRef<MapTheme>(mapTheme);
+  const lastAutoFramedKeyRef = useRef<string>('');
 
   const activeModeRef = useRef<'pickup' | 'delivery'>(activePinMode);
   const onChangePickupRef = useRef(onChangePickup);
@@ -376,6 +378,41 @@ export default function PickupMapPicker({
       syncRouteLayer(map, pickupCoords, deliveryCoords, isNight);
     } catch {
       // Se reintentará automáticamente en el evento style.load
+    }
+
+    const frameKey = `${
+      pickupCoords ? `${pickupCoords.lat},${pickupCoords.lng}` : ''
+    }|${deliveryCoords ? `${deliveryCoords.lat},${deliveryCoords.lng}` : ''}`;
+
+    if (frameKey === '|') {
+      lastAutoFramedKeyRef.current = '';
+    } else if (frameKey !== lastAutoFramedKeyRef.current) {
+      lastAutoFramedKeyRef.current = frameKey;
+      try {
+        if (pickupCoords && deliveryCoords) {
+          const bounds = new LngLatBounds(
+            [pickupCoords.lng, pickupCoords.lat],
+            [pickupCoords.lng, pickupCoords.lat]
+          );
+          bounds.extend([deliveryCoords.lng, deliveryCoords.lat]);
+          map.fitBounds(bounds, {
+            padding: 48,
+            maxZoom: 16,
+            duration: 450,
+          });
+        } else {
+          const single = pickupCoords || deliveryCoords;
+          if (single && !map.getBounds().contains([single.lng, single.lat])) {
+            map.flyTo({
+              center: [single.lng, single.lat],
+              zoom: Math.max(map.getZoom(), 15),
+              duration: 450,
+            });
+          }
+        }
+      } catch {
+        // Ignorar errores transitorios de cámara mientras carga el estilo
+      }
     }
   }, [pickupCoords, deliveryCoords, onlineDrivers, mapTheme]);
 
