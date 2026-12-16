@@ -23,6 +23,7 @@ interface IncomingOrderSheetProps {
   remainingSeconds?: number;
   totalSeconds?: number;
   busy?: boolean;
+  busyAction?: 'accept' | 'reject' | null;
   onAccept?: () => void;
   onReject?: () => void;
   onStart?: () => void;
@@ -60,6 +61,7 @@ export function IncomingOrderSheet({
   remainingSeconds = 30,
   totalSeconds = 30,
   busy = false,
+  busyAction = null,
   onAccept,
   onReject,
   onStart,
@@ -161,7 +163,7 @@ export function IncomingOrderSheet({
       )}
 
       {/* Cuerpo */}
-      <div className="space-y-3 px-4 pt-3 pb-4">
+      <div className="space-y-3 px-4 pt-3 pb-[max(1rem,env(safe-area-inset-bottom))]">
         <div className="flex items-center justify-between gap-2">
           <p className="text-xs font-black uppercase tracking-wider text-slate-600">
             1 entrega en la ruta
@@ -245,7 +247,7 @@ export function IncomingOrderSheet({
           <button
             type="button"
             onClick={onStart}
-            className="flex min-h-[56px] w-full items-center justify-center rounded-full bg-slate-950 px-6 text-base font-black text-white shadow-md transition hover:bg-slate-800 active:scale-[0.99] cursor-pointer"
+            className="flex min-h-[56px] w-full touch-manipulation items-center justify-center rounded-full bg-slate-950 px-6 text-base font-black text-white shadow-md transition hover:bg-slate-800 active:scale-[0.99] cursor-pointer"
           >
             Comenzar
           </button>
@@ -255,16 +257,16 @@ export function IncomingOrderSheet({
               type="button"
               disabled={busy}
               onClick={onReject}
-              className="flex min-h-[56px] items-center justify-center rounded-full border-2 border-slate-300 bg-white px-4 text-sm font-black text-slate-800 transition hover:border-red-400 hover:bg-red-50 hover:text-red-700 active:scale-[0.98] disabled:opacity-60 cursor-pointer"
+              className="flex min-h-[56px] touch-manipulation items-center justify-center rounded-full border-2 border-slate-300 bg-white px-4 text-sm font-black text-slate-800 transition hover:border-red-400 hover:bg-red-50 hover:text-red-700 active:scale-[0.98] disabled:opacity-60 cursor-pointer"
             >
-              Rechazar
+              {busy && busyAction === 'reject' ? 'Rechazando...' : 'Rechazar'}
             </button>
 
             <button
               type="button"
               disabled={busy}
               onClick={onAccept}
-              className="relative flex min-h-[56px] items-center justify-center overflow-hidden rounded-full bg-emerald-700 px-4 text-base font-black text-white shadow-md transition active:scale-[0.98] disabled:opacity-70 cursor-pointer"
+              className="relative flex min-h-[56px] touch-manipulation items-center justify-center overflow-hidden rounded-full bg-emerald-700 px-4 text-base font-black text-white shadow-md transition active:scale-[0.98] disabled:opacity-70 cursor-pointer"
             >
               {/* Progreso vivo dentro del botón */}
               <span
@@ -273,7 +275,9 @@ export function IncomingOrderSheet({
                 style={{ width: `${progressPct}%` }}
               />
               <span className="relative z-10 tabular-nums">
-                {busy ? 'Aceptando...' : `Aceptar · ${safeRemaining}s`}
+                {busy && busyAction !== 'reject'
+                  ? 'Aceptando...'
+                  : `Aceptar · ${safeRemaining}s`}
               </span>
             </button>
           </div>

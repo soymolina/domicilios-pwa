@@ -1546,6 +1546,17 @@ export function computeDailyFinances(
     });
 }
 
+let memoryAlertSoundConfig: AlertSoundConfig | null = null;
+let inFlightSoundConfigPromise: Promise<AlertSoundConfig> | null = null;
+
+function isSameTimestamp(a?: string | null, b?: string | null): boolean {
+  if (!a || !b) return false;
+  if (a === b) return true;
+  const pa = Date.parse(a);
+  const pb = Date.parse(b);
+  return Number.isFinite(pa) && Number.isFinite(pb) && pa === pb;
+}
+
 function normalizeAlertSoundConfig(
   raw?: Partial<AlertSoundConfig> | null
 ): AlertSoundConfig {
@@ -1576,18 +1587,25 @@ function normalizeAlertSoundConfig(
 }
 
 function readCachedAlertSoundConfig(): AlertSoundConfig | null {
-  if (typeof window === 'undefined') return null;
+  if (typeof window === 'undefined') return memoryAlertSoundConfig;
   try {
     const raw = window.localStorage.getItem(ALERT_SOUND_STORAGE_KEY);
-    if (!raw) return null;
+    if (!raw) return memoryAlertSoundConfig;
     const parsed = JSON.parse(raw) as Partial<AlertSoundConfig>;
-    return normalizeAlertSoundConfig(parsed);
+    const normalized = normalizeAlertSoundConfig(parsed);
+    memoryAlertSoundConfig = normalized;
+    return normalized;
   } catch {
-    return null;
+    return memoryAlertSoundConfig;
   }
 }
 
+export function getCachedAlertSoundConfig(): AlertSoundConfig | null {
+  return readCachedAlertSoundConfig();
+}
+
 function writeCachedAlertSoundConfig(config: AlertSoundConfig): void {
+  memoryAlertSoundConfig = config;
   if (typeof window === 'undefined') return;
   try {
     window.localStorage.setItem(ALERT_SOUND_STORAGE_KEY, JSON.stringify(config));
@@ -1597,53 +1615,76 @@ function writeCachedAlertSoundConfig(config: AlertSoundConfig): void {
 }
 
 export async function getAlertSoundConfig(): Promise<AlertSoundConfig> {
+  if (inFlightSoundConfigPromise) {
+    return inFlightSoundConfigPromise;
+  }
+
   const cached = readCachedAlertSoundConfig();
 
   if (isDemoMode()) {
-    return cached || { ...DEFAULT_ALERT_SOUND_CONFIG };
+    const resolved = cached || { ...DEFAULT_ALERT_SOUND_CONFIG };
+    memoryAlertSoundConfig = resolved;
+    return resolved;
   }
 
   const supabase = getSupabaseClient();
   if (!supabase) {
-    return cached || { ...DEFAULT_ALERT_SOUND_CONFIG };
+    const resolved = cached || { ...DEFAULT_ALERT_SOUND_CONFIG };
+    memoryAlertSoundConfig = resolved;
+    return resolved;
   }
 
-  try {
-    if (cached) {
-      const { data: meta, error: metaError } = await supabase
+  inFlightSoundConfigPromise = (async () => {
+    try {
+      if (cached) {
+        const { data: meta, error: metaError } = await supabase
+          .from('app_settings')
+          .select('updated_at')
+          .eq('key', 'driver_alert_sound')
+          .maybeSingle();
+
+        if (
+          !metaError &&
+          meta &&
+          isSameTimestamp(meta.updated_at, cached.updated_at)
+        ) {
+          memoryAlertSoundConfig = cached;
+          return cached;
+        }
+      }
+
+      const { data, error } = await supabase
         .from('app_settings')
-        .select('updated_at')
+        .select('value, updated_at')
         .eq('key', 'driver_alert_sound')
         .maybeSingle();
 
-      if (!metaError && meta && meta.updated_at === cached.updated_at) {
-        return cached;
+      if (error || !data) {
+        const fallback = cached || { ...DEFAULT_ALERT_SOUND_CONFIG };
+        memoryAlertSoundConfig = fallback;
+        return fallback;
       }
+
+      const row = data as {
+        value?: Partial<AlertSoundConfig> | null;
+        updated_at?: string;
+      };
+      const normalized = normalizeAlertSoundConfig({
+        ...(row.value || {}),
+        updated_at: row.updated_at || row.value?.updated_at,
+      });
+      writeCachedAlertSoundConfig(normalized);
+      return normalized;
+    } catch {
+      const fallback = cached || { ...DEFAULT_ALERT_SOUND_CONFIG };
+      memoryAlertSoundConfig = fallback;
+      return fallback;
+    } finally {
+      inFlightSoundConfigPromise = null;
     }
+  })();
 
-    const { data, error } = await supabase
-      .from('app_settings')
-      .select('value, updated_at')
-      .eq('key', 'driver_alert_sound')
-      .maybeSingle();
-
-    if (error || !data) {
-      return cached || { ...DEFAULT_ALERT_SOUND_CONFIG };
-    }
-
-    const row = data as {
-      value?: Partial<AlertSoundConfig> | null;
-      updated_at?: string;
-    };
-    const normalized = normalizeAlertSoundConfig({
-      ...(row.value || {}),
-      updated_at: row.updated_at || row.value?.updated_at,
-    });
-    writeCachedAlertSoundConfig(normalized);
-    return normalized;
-  } catch {
-    return cached || { ...DEFAULT_ALERT_SOUND_CONFIG };
-  }
+  return inFlightSoundConfigPromise;
 }
 
 export async function saveAlertSoundConfig(

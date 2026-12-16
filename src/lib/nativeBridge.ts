@@ -347,6 +347,14 @@ export async function notifyNewOrderOnDevice(
   if (typeof window === 'undefined') return;
 
   if (isCapacitorNative()) {
+    // En primer plano ya suena la alerta personalizada de la app; evitar superponer el timbre del sistema Android
+    if (
+      typeof document !== 'undefined' &&
+      document.visibilityState === 'visible' &&
+      !document.hidden
+    ) {
+      return;
+    }
     try {
       await ensureAndroidNotificationChannel();
       await LocalNotifications.schedule({

@@ -22,6 +22,7 @@ import {
   ALERT_SOUND_PRESETS,
   playNewOrderAlert,
   setActiveAlertSoundConfig,
+  stopAlertSoundPreview,
   unlockAudioContext,
 } from '@/components/driver/alertSound';
 
@@ -42,7 +43,10 @@ export function SoundSettingsModal({ open, onClose }: SoundSettingsModalProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      stopAlertSoundPreview();
+      return;
+    }
     let active = true;
     getAlertSoundConfig()
       .then((cfg) => {
@@ -54,12 +58,14 @@ export function SoundSettingsModal({ open, onClose }: SoundSettingsModalProps) {
       });
     return () => {
       active = false;
+      stopAlertSoundPreview();
     };
   }, [open]);
 
   if (!open) return null;
 
   const handleClose = () => {
+    stopAlertSoundPreview();
     setErrorMsg(null);
     setSuccessMsg(null);
     onClose();

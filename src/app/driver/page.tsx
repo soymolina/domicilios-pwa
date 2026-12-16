@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import dynamic from 'next/dynamic';
 import {
   AlertCircle,
@@ -28,6 +28,7 @@ import {
   computeDailyFinances,
   getActiveOfferForDriver,
   getAlertSoundConfig,
+  getCachedAlertSoundConfig,
   getOrders,
   rejectOrderOffer,
   setDriverOnline,
@@ -310,6 +311,9 @@ function DriverHomeWorkspace({
   const [togglingOnline, setTogglingOnline] = useState<boolean>(false);
   const [refreshingData, setRefreshingData] = useState<boolean>(false);
   const [busyOrderId, setBusyOrderId] = useState<string | null>(null);
+  const [busyAction, setBusyAction] = useState<'accept' | 'reject' | null>(
+    null
+  );
   const [statusUpdating, setStatusUpdating] = useState<boolean>(false);
   const [gpsMode, setGpsMode] = useState<GpsSourceMode>('checking');
   const [livePosition, setLivePosition] = useState<LivePosition | null>(null);
@@ -327,6 +331,8 @@ function DriverHomeWorkspace({
   const ordersRef = useRef<Order[]>(orders);
   const activeOfferRef = useRef(activeOffer);
 
+  const syncSeqRef = useRef<number>(0);
+  const tickInFlightRef = useRef<boolean>(false);
   const autoAcceptAttemptedRef = useRef<Set<string>>(new Set());
   const alertedPromptKeysRef = useRef<Set<string>>(new Set());
   const toastTimerRef = useRef<number | null>(null);
@@ -436,19 +442,42 @@ function DriverHomeWorkspace({
 
       updateBusyOrderId(order.id);
       setCollisionAlert(null);
+      void unlockAudioContext();
 
       try {
-        await unlockAudioContext();
         const result = await acceptOrder(order.id, currentDriver.id);
+        const acceptSeq = ++syncSeqRef.current;
         if (!result.success) {
           setCollisionAlert(
             result.message || 'Este pedido ya fue tomado por otro repartidor'
           );
           const refreshed = await getOrders();
-          ordersRef.current = refreshed;
-          setOrders(refreshed);
+          if (acceptSeq === syncSeqRef.current) {
+            ordersRef.current = refreshed;
+            setOrders(refreshed);
+          }
           return;
         }
+
+        const nowIso = new Date().toISOString();
+        const acceptedOrder: Order = result.order ?? {
+          ...order,
+          status: 'accepted',
+          driver_id: currentDriver.id,
+          accepted_at: order.accepted_at ?? nowIso,
+        };
+        const existsInList = ordersRef.current.some((o) => o.id === order.id);
+        const nextOrders = existsInList
+          ? ordersRef.current.map((o) => (o.id === order.id ? acceptedOrder : o))
+          : [acceptedOrder, ...ordersRef.current];
+        ordersRef.current = nextOrders;
+        setOrders(nextOrders);
+
+        if (activeOfferRef.current?.order.id === order.id) {
+          activeOfferRef.current = null;
+          setActiveOffer(null);
+        }
+        updatePresentedPrompt(null);
 
         void notifyNewOrderOnDevice(
           `¡Pedido autoaceptado ${order.order_code}!`,
@@ -458,15 +487,18 @@ function DriverHomeWorkspace({
         setActiveSheetCollapsed(false);
         setActiveView('home');
 
+        const refreshSeq = ++syncSeqRef.current;
         const [ordersList, currentOffer] = await Promise.all([
           getOrders(),
           getActiveOfferForDriver(currentDriver.id),
           refreshSession(),
         ]);
-        ordersRef.current = ordersList;
-        activeOfferRef.current = currentOffer;
-        setOrders(ordersList);
-        setActiveOffer(currentOffer);
+        if (refreshSeq === syncSeqRef.current) {
+          ordersRef.current = ordersList;
+          activeOfferRef.current = currentOffer;
+          setOrders(ordersList);
+          setActiveOffer(currentOffer);
+        }
       } catch (err) {
         setCollisionAlert(
           err instanceof Error
@@ -477,7 +509,7 @@ function DriverHomeWorkspace({
         updateBusyOrderId(null);
       }
     },
-    [refreshSession, updateBusyOrderId]
+    [refreshSession, updateBusyOrderId, updatePresentedPrompt]
   );
 
   const evaluateDispatchFlow = useCallback(
@@ -507,6 +539,10 @@ function DriverHomeWorkspace({
         if (presentedPromptRef.current) {
           updatePresentedPrompt(null);
         }
+        return;
+      }
+
+      if (busyOrderIdRef.current !== null) {
         return;
       }
 
@@ -599,6 +635,7 @@ function DriverHomeWorkspace({
         startedAtMs: now,
         expiresAtMs: offerExpiresAt,
       };
+      setNowMs(now);
       updatePresentedPrompt(nextPrompt);
 
       const alertKey = `${candidateOrder.id}:${Math.floor(now / REJECT_COOLDOWN_MS)}`;
@@ -622,11 +659,16 @@ function DriverHomeWorkspace({
   );
 
   const syncDriverOrdersAndOffers = useCallback(async () => {
+    const reqSeq = ++syncSeqRef.current;
     const activeDriverId = driverRef.current.id;
     const [ordersList, currentOffer] = await Promise.all([
       getOrders(),
       getActiveOfferForDriver(activeDriverId),
     ]);
+
+    if (reqSeq !== syncSeqRef.current) {
+      return;
+    }
 
     ordersRef.current = ordersList;
     activeOfferRef.current = currentOffer;
@@ -661,6 +703,10 @@ function DriverHomeWorkspace({
   useEffect(() => {
     let active = true;
 
+    const cachedSound = getCachedAlertSoundConfig();
+    if (cachedSound) {
+      setActiveAlertSoundConfig(cachedSound);
+    }
     syncSoundConfig();
 
     void tickNearestOffers().then(() => {
@@ -676,18 +722,26 @@ function DriverHomeWorkspace({
     });
 
     const tickInterval = window.setInterval(() => {
-      if (!active) return;
-      void tickNearestOffers().then(() => {
-        if (active) {
-          void syncDriverOrdersAndOffers();
-        }
-      });
-    }, 1000);
+      if (!active || tickInFlightRef.current) return;
+      tickInFlightRef.current = true;
+      void tickNearestOffers()
+        .then(() => {
+          if (active) {
+            return syncDriverOrdersAndOffers();
+          }
+          return undefined;
+        })
+        .finally(() => {
+          tickInFlightRef.current = false;
+        });
+    }, 2500);
 
     const clockInterval = window.setInterval(() => {
       if (!active) return;
       const now = Date.now();
-      setNowMs(now);
+      if (presentedPromptRef.current !== null) {
+        setNowMs(now);
+      }
       evaluateDispatchFlow(ordersRef.current, activeOfferRef.current, now);
     }, 250);
 
@@ -792,42 +846,68 @@ function DriverHomeWorkspace({
 
   const isSuspended = driver.is_active === false;
 
-  const activeOrder =
-    orders.find(
-      (order) =>
-        order.driver_id === driver.id &&
-        (order.status === 'accepted' || order.status === 'picked_up')
-    ) ?? null;
-
-  const freePendingOrders = orders.filter(
-    (order) =>
-      order.status === 'pending' && order.dispatch_mode === 'first_come'
+  const activeOrder = useMemo(
+    () =>
+      orders.find(
+        (order) =>
+          order.driver_id === driver.id &&
+          (order.status === 'accepted' || order.status === 'picked_up')
+      ) ?? null,
+    [orders, driver.id]
   );
 
-  const visibleFreeOrders = freePendingOrders.filter(
-    (order) => (orderCooldowns[order.id] ?? 0) <= nowMs
+  const freePendingOrders = useMemo(
+    () =>
+      orders.filter(
+        (order) =>
+          order.status === 'pending' && order.dispatch_mode === 'first_come'
+      ),
+    [orders]
   );
 
-  const visiblePromptOrder =
-    !activeOrder &&
-    driver.is_online &&
-    !isSuspended &&
-    !autoAccept &&
-    presentedPrompt
-      ? orders.find(
-          (o) => o.id === presentedPrompt.orderId && o.status === 'pending'
-        ) ?? null
-      : null;
+  const visibleFreeOrders = useMemo(
+    () => freePendingOrders.filter((order) => !(order.id in orderCooldowns)),
+    [freePendingOrders, orderCooldowns]
+  );
+
+  const visiblePromptOrder = useMemo(
+    () =>
+      !activeOrder &&
+      driver.is_online &&
+      !isSuspended &&
+      !autoAccept &&
+      presentedPrompt
+        ? orders.find(
+            (o) => o.id === presentedPrompt.orderId && o.status === 'pending'
+          ) ?? null
+        : null,
+    [
+      activeOrder,
+      driver.is_online,
+      isSuspended,
+      autoAccept,
+      presentedPrompt,
+      orders,
+    ]
+  );
 
   const showAutoAssignedSheet = Boolean(
     activeOrder && pendingStartOrderId === activeOrder.id
   );
   const showManualOfferSheet = Boolean(visiblePromptOrder && presentedPrompt);
   const focusOrder = activeOrder ?? visiblePromptOrder ?? null;
-  const shouldLoopOrderAlert = showAutoAssignedSheet || showManualOfferSheet;
+
+  const alertLoopKey =
+    busyOrderId !== null
+      ? null
+      : showAutoAssignedSheet && activeOrder
+        ? `auto:${activeOrder.id}`
+        : showManualOfferSheet && visiblePromptOrder
+          ? `manual:${visiblePromptOrder.id}`
+          : null;
 
   useEffect(() => {
-    if (!shouldLoopOrderAlert) {
+    if (!alertLoopKey) {
       stopNewOrderAlertLoop();
       return;
     }
@@ -836,7 +916,7 @@ function DriverHomeWorkspace({
     return () => {
       stopNewOrderAlertLoop();
     };
-  }, [shouldLoopOrderAlert]);
+  }, [alertLoopKey]);
 
   const coolingDownPendingCount =
     freePendingOrders.length - visibleFreeOrders.length;
@@ -1022,12 +1102,20 @@ function DriverHomeWorkspace({
     if (busyOrderIdRef.current) return;
     stopNewOrderAlertLoop();
     updateBusyOrderId(orderId);
+    setBusyAction('accept');
     setCollisionAlert(null);
+    void unlockAudioContext();
 
     try {
-      await unlockAudioContext();
       const result = await acceptOrder(orderId, driver.id);
+      syncSeqRef.current += 1;
+
       if (!result.success) {
+        if (activeOfferRef.current?.order.id === orderId) {
+          activeOfferRef.current = null;
+          setActiveOffer(null);
+        }
+        recordOrderCooldown(orderId, Date.now() + 10_000);
         updatePresentedPrompt(null);
         setCollisionAlert(
           result.message || 'Este pedido ya fue tomado por otro repartidor'
@@ -1036,13 +1124,38 @@ function DriverHomeWorkspace({
         return;
       }
 
+      const existingTarget = ordersRef.current.find((o) => o.id === orderId);
+      const nowIso = new Date().toISOString();
+      const acceptedOrder: Order | null =
+        result.order ??
+        (existingTarget
+          ? {
+              ...existingTarget,
+              status: 'accepted',
+              driver_id: driver.id,
+              accepted_at: existingTarget.accepted_at ?? nowIso,
+            }
+          : null);
+
+      if (acceptedOrder) {
+        const existsInList = ordersRef.current.some((o) => o.id === orderId);
+        const nextOrders = existsInList
+          ? ordersRef.current.map((o) => (o.id === orderId ? acceptedOrder : o))
+          : [acceptedOrder, ...ordersRef.current];
+        ordersRef.current = nextOrders;
+        setOrders(nextOrders);
+      }
+
+      activeOfferRef.current = null;
+      setActiveOffer(null);
       updatePresentedPrompt(null);
       setPendingStartOrderId(null);
       setActiveSheetCollapsed(false);
-      void playStepSuccessTone();
       setActiveView('home');
-      await Promise.all([syncDriverOrdersAndOffers(), refreshSession()]);
+      void playStepSuccessTone();
       showToast('¡Pedido aceptado! Dirígete al punto de recogida.');
+      void syncDriverOrdersAndOffers();
+      void refreshSession();
     } catch (err) {
       setCollisionAlert(
         err instanceof Error
@@ -1051,6 +1164,7 @@ function DriverHomeWorkspace({
       );
     } finally {
       updateBusyOrderId(null);
+      setBusyAction(null);
     }
   };
 
@@ -1061,19 +1175,31 @@ function DriverHomeWorkspace({
     if (busyOrderIdRef.current) return;
     stopNewOrderAlertLoop();
     updateBusyOrderId(orderId);
+    setBusyAction('reject');
+
     try {
+      syncSeqRef.current += 1;
       const now = Date.now();
       recordOrderCooldown(orderId, now + REJECT_COOLDOWN_MS);
+      if (activeOfferRef.current?.order.id === orderId) {
+        activeOfferRef.current = null;
+        setActiveOffer(null);
+      }
       updatePresentedPrompt(null);
 
       if (offerId) {
-        await rejectOrderOffer(offerId, driver.id);
+        try {
+          await rejectOrderOffer(offerId, driver.id);
+        } catch {
+          // El cooldown local de 3 minutos ya ocultó este pedido
+        }
       }
 
       showToast('Pedido rechazado. No te volverá a salir por 3 minutos.');
-      await syncDriverOrdersAndOffers();
     } finally {
       updateBusyOrderId(null);
+      setBusyAction(null);
+      void syncDriverOrdersAndOffers();
     }
   };
 
@@ -1082,10 +1208,16 @@ function DriverHomeWorkspace({
     setStatusUpdating(true);
     setCollisionAlert(null);
     try {
-      await updateOrderStatus(orderId, 'picked_up');
+      const updatedOrder = await updateOrderStatus(orderId, 'picked_up');
+      syncSeqRef.current += 1;
+      const nextOrders = ordersRef.current.map((o) =>
+        o.id === orderId ? updatedOrder : o
+      );
+      ordersRef.current = nextOrders;
+      setOrders(nextOrders);
       void playStepSuccessTone();
-      await syncDriverOrdersAndOffers();
       showToast('¡Recogida confirmada! Ahora dirígete a entregar.');
+      void syncDriverOrdersAndOffers();
     } catch (err) {
       setCollisionAlert(
         err instanceof Error
@@ -1102,12 +1234,18 @@ function DriverHomeWorkspace({
     setStatusUpdating(true);
     setCollisionAlert(null);
     try {
-      await updateOrderStatus(orderId, 'delivered');
+      const updatedOrder = await updateOrderStatus(orderId, 'delivered');
+      syncSeqRef.current += 1;
+      const nextOrders = ordersRef.current.map((o) =>
+        o.id === orderId ? updatedOrder : o
+      );
+      ordersRef.current = nextOrders;
+      setOrders(nextOrders);
       setPendingStartOrderId(null);
       setActiveSheetCollapsed(false);
       void playStepSuccessTone();
-      await syncDriverOrdersAndOffers();
       showToast('¡Pedido entregado! Ya estás libre para nuevos domicilios.');
+      void syncDriverOrdersAndOffers();
     } catch (err) {
       setCollisionAlert(
         err instanceof Error
@@ -1573,6 +1711,7 @@ function DriverHomeWorkspace({
                 remainingSeconds={promptRemainingSeconds}
                 totalSeconds={promptTotalSeconds}
                 busy={busyOrderId === visiblePromptOrder.id}
+                busyAction={busyAction}
                 onAccept={() =>
                   void handleAcceptManualOffer(visiblePromptOrder.id)
                 }
