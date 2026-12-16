@@ -14,7 +14,6 @@ import {
   Phone,
   RefreshCw,
   RotateCcw,
-  ShieldAlert,
   ShieldCheck,
   UserCheck,
   XCircle,
@@ -41,7 +40,6 @@ import {
 } from '@/lib/format';
 import { haversineDistanceKm } from '@/lib/geo';
 import {
-  analyzeOrderSuspicion,
   formatDistanceMeters,
   formatDurationShort,
 } from '@/lib/orderIntegrity';
@@ -110,10 +108,6 @@ export function OrdersLiveMonitor({
     );
     return elapsedSec >= 120;
   }).length;
-
-  const suspiciousTodayOrders = deliveredTodayOrders.filter(
-    (o) => analyzeOrderSuspicion(o, orderIntegrityMap[o.id]).isSuspicious
-  );
 
   const displayedOrders =
     activeTab === 'pending'
@@ -219,35 +213,19 @@ export function OrdersLiveMonitor({
             Monitor de Pedidos en Vivo
           </h2>
           <p className="text-[11px] font-semibold text-slate-600">
-            Espera (alerta roja a los 2 min), cercanía 25s y alertas GPS
+            Espera (alerta roja a los 2 min), cercanía 25s y reasignación
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5">
-          {suspiciousTodayOrders.length > 0 && (
-            <button
-              type="button"
-              onClick={() => setActiveTab('delivered_today')}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-amber-100 hover:bg-amber-200 border border-amber-500 text-[#92400E] text-xs font-black cursor-pointer transition-colors"
-            >
-              <ShieldAlert className="w-3.5 h-3.5 text-[#D97706]" />
-              {suspiciousTodayOrders.length}{' '}
-              {suspiciousTodayOrders.length === 1
-                ? 'entrega sospechosa hoy'
-                : 'entregas sospechosas hoy'}
-            </button>
-          )}
-
-          {overduePendingCount > 0 && (
-            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-[#DC2626] text-white text-xs font-black animate-pulse">
-              <AlertTriangle className="w-3.5 h-3.5" />
-              {overduePendingCount}{' '}
-              {overduePendingCount === 1
-                ? 'pedido supera 2 min'
-                : 'pedidos superan 2 min'}
-            </span>
-          )}
-        </div>
+        {overduePendingCount > 0 && (
+          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-[#DC2626] text-white text-xs font-black animate-pulse">
+            <AlertTriangle className="w-3.5 h-3.5" />
+            {overduePendingCount}{' '}
+            {overduePendingCount === 1
+              ? 'pedido supera 2 min'
+              : 'pedidos superan 2 min'}
+          </span>
+        )}
       </div>
 
       {/* Pestañas filtrables con contadores */}
@@ -313,33 +291,21 @@ export function OrdersLiveMonitor({
           role="tab"
           aria-selected={activeTab === 'delivered_today'}
           onClick={() => setActiveTab('delivered_today')}
-          className={`flex items-center justify-between gap-1.5 px-2.5 py-2 rounded-xl border-2 text-xs font-extrabold cursor-pointer transition-colors ${
+          className={`flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl border-2 text-xs font-extrabold cursor-pointer transition-colors ${
             activeTab === 'delivered_today'
               ? 'bg-[#0F172A] text-white border-[#0F172A]'
-              : suspiciousTodayOrders.length > 0
-              ? 'bg-amber-50 text-[#92400E] border-amber-400 hover:bg-amber-100'
               : 'bg-slate-50 text-slate-800 border-slate-300 hover:bg-slate-100'
           }`}
         >
           <span className="truncate">Entregados</span>
-          <span className="flex items-center gap-1 shrink-0">
-            {suspiciousTodayOrders.length > 0 && (
-              <span
-                title={`${suspiciousTodayOrders.length} entregas sospechosas`}
-                className="px-1.5 py-0.5 rounded-full text-[10px] font-black bg-[#DC2626] text-white"
-              >
-                !{suspiciousTodayOrders.length}
-              </span>
-            )}
-            <span
-              className={`px-2 py-0.5 rounded-full text-xs font-black ${
-                activeTab === 'delivered_today'
-                  ? 'bg-white/20 text-white'
-                  : 'bg-slate-200 text-[#0F172A]'
-              }`}
-            >
-              {deliveredTodayOrders.length}
-            </span>
+          <span
+            className={`px-2 py-0.5 rounded-full text-xs font-black ${
+              activeTab === 'delivered_today'
+                ? 'bg-white/20 text-white'
+                : 'bg-slate-200 text-[#0F172A]'
+            }`}
+          >
+            {deliveredTodayOrders.length}
           </span>
         </button>
 
@@ -455,20 +421,22 @@ export function OrdersLiveMonitor({
 
             const isBusy = busyOrderId === order.id;
             const audit = orderIntegrityMap[order.id];
-            const suspicion = analyzeOrderSuspicion(order, audit);
-            const isHighSuspicion =
-              suspicion.isSuspicious && suspicion.severity === 'high';
-            const isWarningSuspicion =
-              suspicion.isSuspicious && suspicion.severity === 'warning';
+            const forcedByAdmin = Boolean(
+              audit?.pickup?.forced_by_admin || audit?.delivery?.forced_by_admin
+            );
+            const acceptedMs = order.accepted_at ? Date.parse(order.accepted_at) : NaN;
+            const deliveredMs = order.delivered_at ? Date.parse(order.delivered_at) : NaN;
+            const totalDurationSec =
+              Number.isFinite(acceptedMs) && Number.isFinite(deliveredMs)
+                ? Math.max(0, Math.round((deliveredMs - acceptedMs) / 1000))
+                : null;
 
             return (
               <article
                 key={order.id}
                 className={`rounded-2xl border-2 p-4 space-y-3 transition-colors ${
-                  isOverduePending || isHighSuspicion
+                  isOverduePending
                     ? 'bg-red-50/90 border-[#DC2626] shadow-sm'
-                    : isWarningSuspicion
-                    ? 'bg-amber-50/75 border-amber-500 shadow-sm'
                     : order.status === 'pending'
                     ? 'bg-amber-50/40 border-amber-400'
                     : order.status === 'accepted' || order.status === 'picked_up'
@@ -529,14 +497,13 @@ export function OrdersLiveMonitor({
                         </span>
                       )}
 
-                      {!suspicion.isSuspicious && suspicion.forcedByAdmin && (
+                      {forcedByAdmin && (
                         <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-extrabold bg-slate-200 text-slate-800 border border-slate-300">
                           Confirmado manualmente por central
                         </span>
                       )}
 
-                      {!suspicion.isSuspicious &&
-                        !suspicion.forcedByAdmin &&
+                      {!forcedByAdmin &&
                         order.status === 'delivered' &&
                         audit?.delivery &&
                         !audit.delivery.gps_simulated &&
@@ -544,53 +511,13 @@ export function OrdersLiveMonitor({
                           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-extrabold bg-emerald-50 text-[#065F46] border border-emerald-300">
                             <ShieldCheck className="w-3 h-3" />
                             GPS verificado ({formatDistanceMeters(audit.delivery.distance_to_target_m)}
-                            {suspicion.totalDurationSec !== null
-                              ? ` · ${formatDurationShort(suspicion.totalDurationSec)}`
+                            {totalDurationSec !== null
+                              ? ` · ${formatDurationShort(totalDurationSec)}`
                               : ''}
                             )
                           </span>
                         )}
                     </div>
-
-                    {suspicion.isSuspicious &&
-                      (order.status === 'picked_up' ||
-                        order.status === 'delivered') && (
-                        <div
-                          role="alert"
-                          className={`mt-1.5 rounded-xl border px-3 py-2 text-xs space-y-1 ${
-                            isHighSuspicion
-                              ? 'bg-red-100/90 border-red-400 text-[#991B1B]'
-                              : 'bg-amber-100/90 border-amber-400 text-[#78350F]'
-                          }`}
-                        >
-                          <div className="flex items-center justify-between gap-2 font-black">
-                            <span className="inline-flex items-center gap-1.5">
-                              <ShieldAlert className="w-4 h-4 shrink-0" />
-                              {order.status === 'delivered'
-                                ? 'Alerta: Entrega sospechosa'
-                                : 'Alerta: Recogida sospechosa'}
-                            </span>
-                            {suspicion.totalDurationSec !== null && (
-                              <span className="font-mono text-[11px]">
-                                Total: {formatDurationShort(suspicion.totalDurationSec)}
-                              </span>
-                            )}
-                          </div>
-                          <ul className="list-disc pl-4 font-bold space-y-0.5">
-                            {suspicion.reasons.map((reason) => (
-                              <li key={reason}>{reason}</li>
-                            ))}
-                          </ul>
-                          <p className="text-[11px] font-semibold opacity-90">
-                            Tiempos: Aceptado{' '}
-                            {formatColombiaTime(order.accepted_at)} &rarr; Recogido{' '}
-                            {formatColombiaTime(order.picked_up_at)}
-                            {order.delivered_at
-                              ? ` → Entregado ${formatColombiaTime(order.delivered_at)}`
-                              : ''}
-                          </p>
-                        </div>
-                      )}
 
                     {/* Estado de despacho para pendientes */}
                     {order.status === 'pending' && (
