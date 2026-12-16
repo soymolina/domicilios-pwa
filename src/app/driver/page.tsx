@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import dynamic from 'next/dynamic';
 import {
   AlertCircle,
   CheckCircle2,
@@ -8,6 +9,7 @@ import {
   LocateFixed,
   Power,
   Radio,
+  ShieldCheck,
   ShieldOff,
   Wallet,
   X,
@@ -17,6 +19,7 @@ import {
   acceptOrder,
   computeDailyFinances,
   getActiveOfferForDriver,
+  getAlertSoundConfig,
   getOrders,
   rejectOrderOffer,
   setDriverOnline,
@@ -25,79 +28,99 @@ import {
   updateDriverLocation,
   updateOrderStatus,
 } from '@/lib/dataService';
-import { DEFAULT_CITY_CENTER } from '@/lib/geo';
+import { DEFAULT_CITY_CENTER, haversineDistanceKm } from '@/lib/geo';
 import {
   formatCOP,
   formatColombiaTime,
   getTodayColombiaDateKey,
 } from '@/lib/format';
+import {
+  acquireScreenWakeLock,
+  checkAndRequestAppPermissions,
+  getCurrentAppPermissions,
+  isNativeAndroidApp,
+  notifyNewOrderOnDevice,
+  startLiveLocationWatch,
+  type AppPermissionStatus,
+  type LivePosition,
+} from '@/lib/nativeBridge';
 import { useDriverSession } from '@/components/driver/DriverSessionContext';
 import {
   playConnectionTone,
   playNewOrderAlert,
   playStepSuccessTone,
+  setActiveAlertSoundConfig,
   unlockAudioContext,
 } from '@/components/driver/alertSound';
 import { ActiveOrderView } from '@/components/driver/ActiveOrderView';
 import { AvailableOrdersView } from '@/components/driver/AvailableOrdersView';
 import { DriverEarningsView } from '@/components/driver/DriverEarningsView';
 
+const DriverLiveMap = dynamic(
+  () => import('@/components/driver/DriverLiveMap'),
+  {
+    ssr: false,
+    loading: () => (
+      <div className="flex h-60 w-full items-center justify-center rounded-3xl border-2 border-slate-300 bg-slate-100 text-xs font-extrabold text-slate-600">
+        Cargando mapa en vivo...
+      </div>
+    ),
+  }
+);
+
 type DriverTab = 'orders' | 'earnings';
 type GpsSourceMode = 'checking' | 'real' | 'simulated';
 
-const GPS_UPDATE_INTERVAL_MS = 45_000;
-
-/**
- * Genera coordenadas realistas en Bogotá cerca de DEFAULT_CITY_CENTER
- * cuando el navegador o entorno sandbox no dispone de hardware GPS.
- */
-function buildSimulatedCoords(
+function getQuickFallbackPosition(
   driverId: string,
   currentLat: number | null,
-  currentLng: number | null,
-  timestampMs: number
+  currentLng: number | null
 ): { lat: number; lng: number } {
+  if (
+    currentLat !== null &&
+    Number.isFinite(currentLat) &&
+    currentLng !== null &&
+    Number.isFinite(currentLng)
+  ) {
+    return { lat: currentLat, lng: currentLng };
+  }
   let hash = 0;
   for (let i = 0; i < driverId.length; i += 1) {
     hash = (hash * 31 + driverId.charCodeAt(i)) | 0;
   }
-  const baseLat =
-    currentLat !== null && Number.isFinite(currentLat)
-      ? currentLat
-      : DEFAULT_CITY_CENTER.lat + ((hash % 9) - 4) * 0.0018;
-  const baseLng =
-    currentLng !== null && Number.isFinite(currentLng)
-      ? currentLng
-      : DEFAULT_CITY_CENTER.lng + (((hash >> 3) % 9) - 4) * 0.0018;
-
-  // Micro-variación realista (~15m) en cada pulso de 45s
-  const phase = (timestampMs / 45_000) % (Math.PI * 2);
-  const lat = Math.round((baseLat + Math.sin(phase) * 0.00015) * 100000) / 100000;
-  const lng = Math.round((baseLng + Math.cos(phase) * 0.00015) * 100000) / 100000;
-  return { lat, lng };
+  return {
+    lat:
+      Math.round(
+        (DEFAULT_CITY_CENTER.lat + ((hash % 7) - 3) * 0.0014) * 100000
+      ) / 100000,
+    lng:
+      Math.round(
+        (DEFAULT_CITY_CENTER.lng + (((hash >> 3) % 7) - 3) * 0.0014) * 100000
+      ) / 100000,
+  };
 }
 
-/**
- * Solicita coordenadas GPS reales con timeout corto y respaldo automático
- * cerca de DEFAULT_CITY_CENTER para que el modo "El más cercano" funcione siempre.
- */
-function acquireDriverCoordinates(
+function acquireQuickCoordinates(
   driverId: string,
   currentLat: number | null,
-  currentLng: number | null
+  currentLng: number | null,
+  latestLivePos: LivePosition | null
 ): Promise<{ lat: number; lng: number; simulated: boolean }> {
+  if (latestLivePos && !latestLivePos.simulated) {
+    return Promise.resolve({
+      lat: latestLivePos.lat,
+      lng: latestLivePos.lng,
+      simulated: false,
+    });
+  }
+
   return new Promise((resolve) => {
+    const fallback = getQuickFallbackPosition(driverId, currentLat, currentLng);
     if (
       typeof window === 'undefined' ||
       typeof navigator === 'undefined' ||
       !navigator.geolocation
     ) {
-      const fallback = buildSimulatedCoords(
-        driverId,
-        currentLat,
-        currentLng,
-        Date.now()
-      );
       resolve({ ...fallback, simulated: true });
       return;
     }
@@ -106,14 +129,8 @@ function acquireDriverCoordinates(
     const safetyTimer = window.setTimeout(() => {
       if (settled) return;
       settled = true;
-      const fallback = buildSimulatedCoords(
-        driverId,
-        currentLat,
-        currentLng,
-        Date.now()
-      );
       resolve({ ...fallback, simulated: true });
-    }, 3200);
+    }, 3000);
 
     try {
       navigator.geolocation.getCurrentPosition(
@@ -131,30 +148,14 @@ function acquireDriverCoordinates(
           if (settled) return;
           settled = true;
           window.clearTimeout(safetyTimer);
-          const fallback = buildSimulatedCoords(
-            driverId,
-            currentLat,
-            currentLng,
-            Date.now()
-          );
           resolve({ ...fallback, simulated: true });
         },
-        {
-          enableHighAccuracy: true,
-          timeout: 2800,
-          maximumAge: 15_000,
-        }
+        { enableHighAccuracy: true, timeout: 2600, maximumAge: 10_000 }
       );
     } catch {
       if (!settled) {
         settled = true;
         window.clearTimeout(safetyTimer);
-        const fallback = buildSimulatedCoords(
-          driverId,
-          currentLat,
-          currentLng,
-          Date.now()
-        );
         resolve({ ...fallback, simulated: true });
       }
     }
@@ -176,15 +177,23 @@ export default function DriverHomePage() {
   const [busyOrderId, setBusyOrderId] = useState<string | null>(null);
   const [statusUpdating, setStatusUpdating] = useState<boolean>(false);
   const [gpsMode, setGpsMode] = useState<GpsSourceMode>('checking');
+  const [livePosition, setLivePosition] = useState<LivePosition | null>(null);
+  const [appPerms, setAppPerms] = useState<AppPermissionStatus | null>(null);
+  const [requestingPerms, setRequestingPerms] = useState<boolean>(false);
 
   const [collisionAlert, setCollisionAlert] = useState<string | null>(null);
   const [feedbackToast, setFeedbackToast] = useState<string | null>(null);
 
-  // Registro de pedidos/ofertas ya alertados por repartidor para sonar exactamente una vez por novedad
   const alertedOrdersByDriverRef = useRef<Map<string, Set<string>>>(new Map());
   const alertedOffersByDriverRef = useRef<Map<string, Set<string>>>(new Map());
   const seededDriverBaselineRef = useRef<Set<string>>(new Set());
   const toastTimerRef = useRef<number | null>(null);
+  const latestLivePosRef = useRef<LivePosition | null>(null);
+  const lastRemotePushRef = useRef<{
+    lat: number;
+    lng: number;
+    atMs: number;
+  } | null>(null);
 
   const driverRef = useRef(driver);
   useEffect(() => {
@@ -203,6 +212,16 @@ export default function DriverHomePage() {
     }
   }, []);
 
+  const syncSoundConfig = useCallback(() => {
+    void getAlertSoundConfig()
+      .then((cfg) => {
+        setActiveAlertSoundConfig(cfg);
+      })
+      .catch(() => {
+        // Usar sonido por defecto si falla carga
+      });
+  }, []);
+
   const syncDriverOrdersAndOffers = useCallback(async (driverId: string) => {
     const [ordersList, currentOffer] = await Promise.all([
       getOrders(),
@@ -212,7 +231,6 @@ export default function DriverHomePage() {
     setOrders(ordersList);
     setActiveOffer(currentOffer);
 
-    // Control de alertas sonoras Web Audio API
     const currentDriver = driverRef.current;
     if (!currentDriver || currentDriver.id !== driverId) {
       return;
@@ -258,25 +276,35 @@ export default function DriverHomePage() {
         shouldRingInitial = true;
       }
 
-      if (shouldRingInitial && currentDriver.is_online && !hasActiveService) {
+      if (
+        shouldRingInitial &&
+        currentDriver.is_online &&
+        currentDriver.is_active !== false &&
+        !hasActiveService
+      ) {
         void playNewOrderAlert();
       }
       return;
     }
 
-    let hasBrandNewAlert = false;
+    let newestFreeOrder: Order | null = null;
+    let hasNewOffer = false;
 
     if (currentOffer && !seenOffers.has(currentOffer.offer.id)) {
       seenOffers.add(currentOffer.offer.id);
-      hasBrandNewAlert = true;
+      hasNewOffer = true;
     }
 
     for (const ord of freePending) {
       if (!seenOrders.has(ord.id)) {
         seenOrders.add(ord.id);
-        hasBrandNewAlert = true;
+        if (!newestFreeOrder) {
+          newestFreeOrder = ord;
+        }
       }
     }
+
+    const hasBrandNewAlert = hasNewOffer || Boolean(newestFreeOrder);
 
     if (
       hasBrandNewAlert &&
@@ -285,14 +313,40 @@ export default function DriverHomePage() {
       !hasActiveService
     ) {
       void playNewOrderAlert();
+
+      if (hasNewOffer && currentOffer) {
+        void notifyNewOrderOnDevice(
+          `¡Oferta cercana ${currentOffer.order.order_code}!`,
+          `${formatCOP(currentOffer.order.delivery_fee)} · Recoge en ${currentOffer.order.pickup_address}`
+        );
+      } else if (newestFreeOrder) {
+        void notifyNewOrderOnDevice(
+          `¡Nuevo domicilio ${newestFreeOrder.order_code}!`,
+          `${formatCOP(newestFreeOrder.delivery_fee)} · ${newestFreeOrder.pickup_address}`
+        );
+      }
     }
   }, []);
 
-  // Suscripción en tiempo real + tickNearestOffers cada 1 segundo + reloj de barra de 25s
+  // Revisión inicial de permisos nativos si corre dentro de APK Android
+  useEffect(() => {
+    if (!isNativeAndroidApp()) return;
+    let active = true;
+    void getCurrentAppPermissions().then((perms) => {
+      if (active) setAppPerms(perms);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Suscripción en tiempo real + sonido configurado + ofertas cercanas
   useEffect(() => {
     if (!driver?.id) return;
     const activeDriverId = driver.id;
     let active = true;
+
+    syncSoundConfig();
 
     void tickNearestOffers().then(() => {
       if (active) {
@@ -302,6 +356,7 @@ export default function DriverHomePage() {
 
     const unsubscribe = subscribeRealtime(() => {
       if (!active) return;
+      syncSoundConfig();
       void syncDriverOrdersAndOffers(activeDriverId);
     });
 
@@ -325,9 +380,9 @@ export default function DriverHomePage() {
       window.clearInterval(tickInterval);
       window.clearInterval(clockInterval);
     };
-  }, [driver?.id, syncDriverOrdersAndOffers]);
+  }, [driver?.id, syncDriverOrdersAndOffers, syncSoundConfig]);
 
-  // Pulso automático de ubicación GPS cada 45 segundos mientras el repartidor esté Conectado y Activo
+  // Seguimiento GPS continuo estilo Rappi + WakeLock mientras el repartidor esté conectado
   useEffect(() => {
     if (!driver?.id || !driver.is_online || driver.is_active === false) {
       return;
@@ -335,62 +390,64 @@ export default function DriverHomePage() {
 
     const activeDriverId = driver.id;
     let active = true;
+    let stopWatch: (() => void) | null = null;
+    let releaseWakeLock: (() => void) | null = null;
 
-    const pushGpsPulse = async () => {
-      const snap = driverRef.current;
-      const coords = await acquireDriverCoordinates(
-        activeDriverId,
-        snap?.last_lat ?? null,
-        snap?.last_lng ?? null
-      );
-      if (!active) return;
-      setGpsMode(coords.simulated ? 'simulated' : 'real');
-      try {
-        const updated = await updateDriverLocation(
-          activeDriverId,
-          coords.lat,
-          coords.lng
-        );
-        if (active) {
-          setDriverSnapshot(updated);
-        }
-      } catch {
-        // Ignorar fallos transitorios de red en actualización periódica
-      }
-    };
+    void startLiveLocationWatch({
+      driverId: activeDriverId,
+      fallbackLat: driverRef.current?.last_lat ?? null,
+      fallbackLng: driverRef.current?.last_lng ?? null,
+      onPosition: (pos) => {
+        if (!active) return;
+        latestLivePosRef.current = pos;
+        setLivePosition(pos);
+        setGpsMode(pos.simulated ? 'simulated' : 'real');
 
-    // Verifica estado GPS inicial al montar sesión ya conectada
-    void acquireDriverCoordinates(
-      activeDriverId,
-      driverRef.current?.last_lat ?? null,
-      driverRef.current?.last_lng ?? null
-    ).then(async (coords) => {
-      if (!active) return;
-      setGpsMode(coords.simulated ? 'simulated' : 'real');
-      if (
-        driverRef.current?.last_lat === null ||
-        driverRef.current?.last_lng === null
-      ) {
-        try {
-          const updated = await updateDriverLocation(
-            activeDriverId,
-            coords.lat,
-            coords.lng
-          );
-          if (active) setDriverSnapshot(updated);
-        } catch {
-          // Ignorar
+        const prev = lastRemotePushRef.current;
+        const elapsed = prev ? pos.timestampMs - prev.atMs : Infinity;
+        const movedKm = prev
+          ? haversineDistanceKm(prev.lat, prev.lng, pos.lat, pos.lng)
+          : Infinity;
+        const shouldPush =
+          !prev ||
+          (elapsed >= 6_000 && movedKm >= 0.012) ||
+          elapsed >= 30_000;
+
+        if (shouldPush) {
+          lastRemotePushRef.current = {
+            lat: pos.lat,
+            lng: pos.lng,
+            atMs: pos.timestampMs,
+          };
+          void updateDriverLocation(activeDriverId, pos.lat, pos.lng)
+            .then((updated) => {
+              if (active) setDriverSnapshot(updated);
+            })
+            .catch(() => {
+              // Ignorar fallos transitorios de red
+            });
         }
+      },
+    }).then((cleanup) => {
+      if (active) {
+        stopWatch = cleanup;
+      } else {
+        cleanup();
       }
     });
 
-    const gpsInterval = window.setInterval(() => {
-      void pushGpsPulse();
-    }, GPS_UPDATE_INTERVAL_MS);
+    void acquireScreenWakeLock().then((cleanup) => {
+      if (active) {
+        releaseWakeLock = cleanup;
+      } else {
+        cleanup();
+      }
+    });
 
     return () => {
       active = false;
-      window.clearInterval(gpsInterval);
+      stopWatch?.();
+      releaseWakeLock?.();
     };
   }, [driver?.id, driver?.is_online, driver?.is_active, setDriverSnapshot]);
 
@@ -415,6 +472,23 @@ export default function DriverHomePage() {
   const todayKey = getTodayColombiaDateKey();
   const dailySummary = computeDailyFinances(todayKey, [driver], orders)[0];
 
+  const handleRequestNativePermissions = async () => {
+    setRequestingPerms(true);
+    try {
+      const status = await checkAndRequestAppPermissions();
+      setAppPerms(status);
+      if (status.location === 'granted') {
+        showToast('Permisos de ubicación y alertas habilitados.');
+      } else {
+        showToast(
+          'Revisa los permisos de ubicación en los Ajustes de Android si fueron denegados.'
+        );
+      }
+    } finally {
+      setRequestingPerms(false);
+    }
+  };
+
   const handleToggleConnection = async () => {
     if (togglingOnline) return;
     if (isSuspended) {
@@ -431,13 +505,37 @@ export default function DriverHomePage() {
       const targetOnline = !driver.is_online;
 
       if (targetOnline) {
+        try {
+          const perms = await checkAndRequestAppPermissions();
+          if (isNativeAndroidApp()) {
+            setAppPerms(perms);
+          }
+        } catch {
+          // Continuar incluso si el navegador bloquea solicitud automática
+        }
+
         void playConnectionTone(true);
-        const coords = await acquireDriverCoordinates(
+        const coords = await acquireQuickCoordinates(
           driver.id,
           driver.last_lat,
-          driver.last_lng
+          driver.last_lng,
+          latestLivePosRef.current
         );
         setGpsMode(coords.simulated ? 'simulated' : 'real');
+        lastRemotePushRef.current = {
+          lat: coords.lat,
+          lng: coords.lng,
+          atMs: Date.now(),
+        };
+        setLivePosition({
+          lat: coords.lat,
+          lng: coords.lng,
+          heading: null,
+          accuracy: null,
+          simulated: coords.simulated,
+          timestampMs: Date.now(),
+        });
+
         const updated = await setDriverOnline(driver.id, true, {
           lat: coords.lat,
           lng: coords.lng,
@@ -447,8 +545,8 @@ export default function DriverHomePage() {
         await syncDriverOrdersAndOffers(driver.id);
         showToast(
           coords.simulated
-            ? 'Conectado y disponible (GPS simulado activo).'
-            : 'Conectado y disponible con GPS en vivo.'
+            ? 'Conectado con mapa en vivo (GPS simulado activo).'
+            : 'Conectado con mapa y seguimiento GPS en vivo.'
         );
       } else {
         void playConnectionTone(false);
@@ -468,12 +566,28 @@ export default function DriverHomePage() {
   };
 
   const handleManualGpsRefresh = async () => {
-    const coords = await acquireDriverCoordinates(
+    const coords = await acquireQuickCoordinates(
       driver.id,
       driver.last_lat,
-      driver.last_lng
+      driver.last_lng,
+      null
     );
     setGpsMode(coords.simulated ? 'simulated' : 'real');
+    const pos: LivePosition = {
+      lat: coords.lat,
+      lng: coords.lng,
+      heading: null,
+      accuracy: null,
+      simulated: coords.simulated,
+      timestampMs: Date.now(),
+    };
+    latestLivePosRef.current = pos;
+    setLivePosition(pos);
+    lastRemotePushRef.current = {
+      lat: coords.lat,
+      lng: coords.lng,
+      atMs: Date.now(),
+    };
     try {
       const updated = await updateDriverLocation(
         driver.id,
@@ -584,6 +698,39 @@ export default function DriverHomePage() {
 
   return (
     <div className="space-y-4">
+      {/* AVISO DE PERMISOS NATIVOS (SOLO EN APK ANDROID) */}
+      {appPerms &&
+        (appPerms.location !== 'granted' ||
+          appPerms.notifications !== 'granted') && (
+          <section className="rounded-3xl border-2 border-amber-400 bg-amber-50 p-4 shadow-xs space-y-2.5">
+            <div className="flex items-start gap-2.5">
+              <ShieldCheck className="mt-0.5 h-5 w-5 shrink-0 text-amber-800" />
+              <div className="min-w-0 flex-1">
+                <p className="text-xs font-black uppercase tracking-wider text-amber-900">
+                  Permisos necesarios en Android
+                </p>
+                <p className="mt-0.5 text-xs font-bold text-slate-800">
+                  Autoriza la ubicación GPS continua y las notificaciones para
+                  seguir tu ruta en el mapa y alertarte apenas llegue un pedido.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              disabled={requestingPerms}
+              onClick={() => void handleRequestNativePermissions()}
+              className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-2xl bg-slate-900 px-4 py-2 text-xs font-black text-white hover:bg-slate-800 disabled:opacity-60 cursor-pointer"
+            >
+              <ShieldCheck className="h-4 w-4 text-emerald-400" />
+              <span>
+                {requestingPerms
+                  ? 'Solicitando permisos...'
+                  : 'Activar permisos de GPS y Alertas'}
+              </span>
+            </button>
+          </section>
+        )}
+
       {/* INTERRUPTOR PRINCIPAL DE CONEXIÓN O AVISO DE CUENTA SUSPENDIDA */}
       {isSuspended ? (
         <section
@@ -615,7 +762,7 @@ export default function DriverHomePage() {
         </section>
       ) : (
         <section
-          aria-label="Control de conexión y timbre"
+          aria-label="Control de conexión y ubicación GPS"
           className="rounded-3xl border-2 border-slate-300 bg-white p-3.5 shadow-sm space-y-3"
         >
           <button
@@ -624,7 +771,7 @@ export default function DriverHomePage() {
             aria-checked={driver.is_online}
             disabled={togglingOnline}
             onClick={() => void handleToggleConnection()}
-            className={`flex min-h-[76px] w-full items-center justify-between gap-3 rounded-2xl border-2 px-4 py-3.5 text-left shadow-md transition active:scale-[0.99] disabled:opacity-70 ${
+            className={`flex min-h-[76px] w-full items-center justify-between gap-3 rounded-2xl border-2 px-4 py-3.5 text-left shadow-md transition active:scale-[0.99] disabled:opacity-70 cursor-pointer ${
               driver.is_online
                 ? 'border-emerald-800 bg-emerald-600 text-white hover:bg-emerald-700'
                 : 'border-slate-900 bg-slate-200 text-slate-950 hover:bg-slate-300'
@@ -658,7 +805,7 @@ export default function DriverHomePage() {
                     ? 'Actualizando estado...'
                     : driver.is_online
                       ? 'Toca para desconectarte al terminar turno'
-                      : 'Toca aquí para conectarte y recibir pedidos'}
+                      : 'Toca aquí para conectarte y ver tu mapa en vivo'}
                 </p>
               </div>
             </div>
@@ -679,21 +826,21 @@ export default function DriverHomePage() {
             </span>
           </button>
 
-          {/* Barra de Estado GPS (45s) */}
+          {/* Barra de Estado GPS continuo */}
           <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
             <button
               type="button"
               onClick={() => void handleManualGpsRefresh()}
               title="Actualizar ubicación GPS ahora"
-              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-300 bg-slate-50 px-3 py-1.5 text-xs font-extrabold text-slate-800 transition hover:bg-slate-100"
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-300 bg-slate-50 px-3 py-1.5 text-xs font-extrabold text-slate-800 transition hover:bg-slate-100 cursor-pointer"
             >
               {driver.is_online ? (
                 <>
                   <Radio className="h-3.5 w-3.5 text-emerald-600" />
                   <span>
                     {gpsMode === 'real'
-                      ? 'GPS en vivo (45s)'
-                      : 'GPS simulado activo'}
+                      ? 'GPS en vivo · Siguiendo'
+                      : 'GPS simulado en vivo'}
                   </span>
                   {driver.last_location_at && (
                     <span className="text-slate-500">
@@ -710,6 +857,17 @@ export default function DriverHomePage() {
             </button>
           </div>
         </section>
+      )}
+
+      {/* MAPA EN VIVO ESTILO RAPPI CUANDO EL REPARTIDOR ESTÁ CONECTADO */}
+      {driver.is_online && !isSuspended && activeTab === 'orders' && (
+        <DriverLiveMap
+          driver={driver}
+          livePosition={livePosition}
+          activeOrder={activeOrder}
+          pendingOrders={freePendingOrders}
+          allOrders={orders}
+        />
       )}
 
       {/* ALERTA DE COLISIÓN ATÓMICA ("Este pedido ya fue tomado por otro repartidor") */}
@@ -733,7 +891,7 @@ export default function DriverHomePage() {
             type="button"
             onClick={() => setCollisionAlert(null)}
             aria-label="Cerrar alerta"
-            className="rounded-lg p-1 text-red-800 hover:bg-red-100"
+            className="rounded-lg p-1 text-red-800 hover:bg-red-100 cursor-pointer"
           >
             <X className="h-5 w-5" />
           </button>
@@ -754,7 +912,7 @@ export default function DriverHomePage() {
             type="button"
             onClick={() => setFeedbackToast(null)}
             aria-label="Cerrar mensaje"
-            className="rounded-lg p-1 text-emerald-800 hover:bg-emerald-100"
+            className="rounded-lg p-1 text-emerald-800 hover:bg-emerald-100 cursor-pointer"
           >
             <X className="h-4 w-4" />
           </button>
@@ -807,7 +965,7 @@ export default function DriverHomePage() {
             type="button"
             onClick={() => setActiveTab('orders')}
             aria-current={activeTab === 'orders' ? 'page' : undefined}
-            className={`flex min-h-[60px] flex-col items-center justify-center rounded-2xl px-3 py-2 text-center transition ${
+            className={`flex min-h-[60px] flex-col items-center justify-center rounded-2xl px-3 py-2 text-center transition cursor-pointer ${
               activeTab === 'orders'
                 ? 'bg-slate-900 text-white shadow-sm'
                 : 'bg-slate-100 text-slate-800 hover:bg-slate-200'
@@ -840,7 +998,7 @@ export default function DriverHomePage() {
             type="button"
             onClick={() => setActiveTab('earnings')}
             aria-current={activeTab === 'earnings' ? 'page' : undefined}
-            className={`flex min-h-[60px] flex-col items-center justify-center rounded-2xl px-3 py-2 text-center transition ${
+            className={`flex min-h-[60px] flex-col items-center justify-center rounded-2xl px-3 py-2 text-center transition cursor-pointer ${
               activeTab === 'earnings'
                 ? 'bg-slate-900 text-white shadow-sm'
                 : 'bg-slate-100 text-slate-800 hover:bg-slate-200'

@@ -6,10 +6,12 @@ import {
   Bike,
   Building2,
   CheckCircle2,
+  Download,
   Lock,
   Mail,
   RefreshCw,
   ShieldCheck,
+  Smartphone,
   AlertCircle,
   ArrowRight,
 } from 'lucide-react';
@@ -159,14 +161,23 @@ export default function LoginPage() {
             </div>
           </div>
 
-          {demoActive && (
-            <div className="flex items-center gap-2 self-start sm:self-center">
+          <div className="flex flex-wrap items-center gap-2 self-start sm:self-center">
+            {demoActive && (
               <span className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs sm:text-sm font-bold bg-amber-50 text-[#B45309] border-2 border-amber-300">
                 <span className="w-2.5 h-2.5 rounded-full bg-[#D97706]" />
                 Modo Demo en Vivo Activo
               </span>
-            </div>
-          )}
+            )}
+            <a
+              href="/downloads/MensajeriaNexa-Repartidor.apk"
+              download="MensajeriaNexa-Repartidor.apk"
+              className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl border-2 border-[#059669] bg-emerald-50 hover:bg-emerald-100 text-[#065F46] text-xs sm:text-sm font-extrabold transition-colors"
+            >
+              <Smartphone className="w-4 h-4 text-[#059669]" />
+              <span>Descargar App Android (.apk)</span>
+              <Download className="w-3.5 h-3.5" />
+            </a>
+          </div>
         </header>
 
         {/* Sesión activa actual (acceso directo si ya ingresó en esta pestaña) */}

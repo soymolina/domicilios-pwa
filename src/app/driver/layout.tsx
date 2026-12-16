@@ -1,7 +1,8 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import {
   ArrowRight,
   Bike,
@@ -20,6 +21,7 @@ import { unlockAudioContext } from '@/components/driver/alertSound';
 import { ChangePasswordModal } from '@/components/driver/ChangePasswordModal';
 
 function DriverLayoutShell({ children }: { children: React.ReactNode }) {
+  const router = useRouter();
   const {
     currentProfile,
     driver,
@@ -31,6 +33,12 @@ function DriverLayoutShell({ children }: { children: React.ReactNode }) {
     logoutDriver,
   } = useDriverSession();
   const [showPasswordModal, setShowPasswordModal] = useState(false);
+
+  useEffect(() => {
+    if (!demoMode && !loadingSession && !currentProfile) {
+      router.replace('/login');
+    }
+  }, [demoMode, loadingSession, currentProfile, router]);
 
   if (loadingSession) {
     return (

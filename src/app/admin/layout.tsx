@@ -9,11 +9,13 @@ import {
   Calculator,
   LogIn,
   LogOut,
+  Map as MapIcon,
   Radio,
   ShieldAlert,
   ShieldCheck,
   Sparkles,
   UserCheck,
+  Volume2,
 } from 'lucide-react';
 import type { Profile } from '@/types/database';
 import {
@@ -24,6 +26,7 @@ import {
   subscribeRealtime,
 } from '@/lib/dataService';
 import { AdminsManagerModal } from '@/components/admin/AdminsManagerModal';
+import { SoundSettingsModal } from '@/components/admin/SoundSettingsModal';
 
 const INACTIVITY_TIMEOUT_MS = 60 * 60 * 1000;
 
@@ -39,6 +42,7 @@ export default function AdminLayout({
   const [checking, setChecking] = useState<boolean>(true);
   const [activatingDemo, setActivatingDemo] = useState<boolean>(false);
   const [showAdminsModal, setShowAdminsModal] = useState<boolean>(false);
+  const [showSoundModal, setShowSoundModal] = useState<boolean>(false);
 
   useEffect(() => {
     let mounted = true;
@@ -238,6 +242,7 @@ export default function AdminLayout({
   }
 
   const isCentralActive = pathname === '/admin';
+  const isMapActive = pathname?.startsWith('/admin/map');
   const isFinancesActive = pathname?.startsWith('/admin/finances');
 
   return (
@@ -280,7 +285,7 @@ export default function AdminLayout({
           {/* Centro: Navegación principal Admin */}
           <nav
             aria-label="Navegación del panel de administración"
-            className="flex items-center gap-1.5"
+            className="flex flex-wrap items-center gap-1.5"
           >
             <Link
               href="/admin"
@@ -296,6 +301,22 @@ export default function AdminLayout({
                 }`}
               />
               Central en Vivo
+            </Link>
+
+            <Link
+              href="/admin/map"
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs sm:text-sm font-extrabold transition-colors ${
+                isMapActive
+                  ? 'bg-[#0F172A] text-white shadow-xs'
+                  : 'bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-300'
+              }`}
+            >
+              <MapIcon
+                className={`w-3.5 h-3.5 ${
+                  isMapActive ? 'text-emerald-400' : 'text-slate-600'
+                }`}
+              />
+              Mapa en Vivo
             </Link>
 
             <Link
@@ -315,8 +336,18 @@ export default function AdminLayout({
             </Link>
           </nav>
 
-          {/* Derecha: Admins, App /driver, Cambiar usuario y Salir */}
+          {/* Derecha: Sonido, Admins, Cambiar usuario y Salir */}
           <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setShowSoundModal(true)}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border-2 border-slate-300 bg-white hover:bg-slate-100 text-[#0F172A] text-xs font-extrabold cursor-pointer transition-colors"
+              title="Configurar sonido de alerta de los repartidores"
+            >
+              <Volume2 className="w-3.5 h-3.5 text-[#059669]" />
+              <span>Sonido</span>
+            </button>
+
             <button
               type="button"
               onClick={() => setShowAdminsModal(true)}
@@ -355,6 +386,10 @@ export default function AdminLayout({
       <AdminsManagerModal
         open={showAdminsModal}
         onClose={() => setShowAdminsModal(false)}
+      />
+      <SoundSettingsModal
+        open={showSoundModal}
+        onClose={() => setShowSoundModal(false)}
       />
     </div>
   );

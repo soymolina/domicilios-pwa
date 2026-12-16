@@ -1,5 +1,7 @@
 import type {
   AcceptOrderResult,
+  AlertSoundConfig,
+  AlertSoundPreset,
   CreateAdminInput,
   CreateDriverInput,
   CreateOrderInput,
@@ -22,8 +24,25 @@ import { toColombiaDateKey } from '@/lib/format';
 const DEMO_DB_STORAGE_KEY = 'domicentral_demo_db_v1';
 const DEMO_TAB_SESSION_KEY = 'domicentral_demo_tab_session_v1';
 const DEMO_LAST_SESSION_KEY = 'domicentral_demo_last_session_v1';
+const ALERT_SOUND_STORAGE_KEY = 'nexa_alert_sound_config_v1';
 const BROADCAST_CHANNEL_NAME = 'domicilios_realtime_v1';
 const OFFER_WINDOW_MS = 25_000;
+
+const VALID_ALERT_PRESETS = new Set<AlertSoundPreset>([
+  'classic_bell',
+  'rappi_chime',
+  'moto_siren',
+  'soft_radar',
+  'custom_audio',
+]);
+
+export const DEFAULT_ALERT_SOUND_CONFIG: AlertSoundConfig = {
+  preset: 'classic_bell',
+  custom_audio_data_url: null,
+  custom_audio_name: null,
+  volume: 0.9,
+  updated_at: '2026-01-01T00:00:00.000Z',
+};
 
 const COLLISION_MESSAGE = 'Este pedido ya fue tomado por otro repartidor';
 
@@ -111,7 +130,10 @@ function ensureStorageListener(): void {
   }
   storageListenerBound = true;
   window.addEventListener('storage', (event) => {
-    if (event.key === DEMO_DB_STORAGE_KEY) {
+    if (
+      event.key === DEMO_DB_STORAGE_KEY ||
+      event.key === ALERT_SOUND_STORAGE_KEY
+    ) {
       localSubscribers.forEach((cb) => cb());
     }
   });
@@ -1524,6 +1546,152 @@ export function computeDailyFinances(
     });
 }
 
+function normalizeAlertSoundConfig(
+  raw?: Partial<AlertSoundConfig> | null
+): AlertSoundConfig {
+  const preset =
+    raw?.preset && VALID_ALERT_PRESETS.has(raw.preset)
+      ? raw.preset
+      : 'classic_bell';
+  const rawVol = Number(raw?.volume ?? 0.9);
+  const volume = Number.isFinite(rawVol)
+    ? Math.min(1, Math.max(0.3, Math.round(rawVol * 100) / 100))
+    : 0.9;
+  const customDataUrl =
+    typeof raw?.custom_audio_data_url === 'string' &&
+    raw.custom_audio_data_url.startsWith('data:audio/')
+      ? raw.custom_audio_data_url
+      : null;
+
+  return {
+    preset: preset === 'custom_audio' && !customDataUrl ? 'classic_bell' : preset,
+    custom_audio_data_url: customDataUrl,
+    custom_audio_name:
+      typeof raw?.custom_audio_name === 'string' && raw.custom_audio_name.trim()
+        ? raw.custom_audio_name.trim()
+        : null,
+    volume,
+    updated_at: raw?.updated_at || new Date().toISOString(),
+  };
+}
+
+function readCachedAlertSoundConfig(): AlertSoundConfig | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.localStorage.getItem(ALERT_SOUND_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<AlertSoundConfig>;
+    return normalizeAlertSoundConfig(parsed);
+  } catch {
+    return null;
+  }
+}
+
+function writeCachedAlertSoundConfig(config: AlertSoundConfig): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(ALERT_SOUND_STORAGE_KEY, JSON.stringify(config));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+export async function getAlertSoundConfig(): Promise<AlertSoundConfig> {
+  const cached = readCachedAlertSoundConfig();
+
+  if (isDemoMode()) {
+    return cached || { ...DEFAULT_ALERT_SOUND_CONFIG };
+  }
+
+  const supabase = getSupabaseClient();
+  if (!supabase) {
+    return cached || { ...DEFAULT_ALERT_SOUND_CONFIG };
+  }
+
+  try {
+    const { data, error } = await supabase
+      .from('app_settings')
+      .select('value, updated_at')
+      .eq('key', 'driver_alert_sound')
+      .maybeSingle();
+
+    if (error || !data) {
+      return cached || { ...DEFAULT_ALERT_SOUND_CONFIG };
+    }
+
+    const row = data as {
+      value?: Partial<AlertSoundConfig> | null;
+      updated_at?: string;
+    };
+    const normalized = normalizeAlertSoundConfig({
+      ...(row.value || {}),
+      updated_at: row.updated_at || row.value?.updated_at,
+    });
+    writeCachedAlertSoundConfig(normalized);
+    return normalized;
+  } catch {
+    return cached || { ...DEFAULT_ALERT_SOUND_CONFIG };
+  }
+}
+
+export async function saveAlertSoundConfig(
+  config: AlertSoundConfig
+): Promise<AlertSoundConfig> {
+  if (
+    config.custom_audio_data_url &&
+    config.custom_audio_data_url.length > 600_000
+  ) {
+    throw new Error(
+      'El archivo de audio supera el máximo permitido (400 KB). Usa un audio más corto.'
+    );
+  }
+
+  const nowIso = new Date().toISOString();
+  const normalized = normalizeAlertSoundConfig({
+    ...config,
+    updated_at: nowIso,
+  });
+
+  if (isDemoMode()) {
+    writeCachedAlertSoundConfig(normalized);
+    notifyRealtimeSubscribers();
+    return normalized;
+  }
+
+  const supabase = getSupabaseClient();
+  if (!supabase) {
+    throw new Error('Cliente Supabase no disponible.');
+  }
+
+  const { error } = await supabase.from('app_settings').upsert(
+    {
+      key: 'driver_alert_sound',
+      value: normalized,
+      updated_at: nowIso,
+    },
+    { onConflict: 'key' }
+  );
+
+  if (error) {
+    const code = (error as { code?: string }).code || '';
+    const msg = error.message || '';
+    if (
+      code === '42P01' ||
+      code === 'PGRST205' ||
+      msg.includes('app_settings')
+    ) {
+      throw new Error(
+        'Falta crear la tabla app_settings en Supabase. Ejecuta el archivo supabase/migration_alert_sound.sql en el SQL Editor de Supabase y vuelve a intentar.'
+      );
+    }
+    throw new Error(msg || 'No se pudo guardar la configuración de sonido.');
+  }
+
+  writeCachedAlertSoundConfig(normalized);
+  notifyRealtimeSubscribers();
+  return normalized;
+}
+
 export function subscribeRealtime(callback: () => void): () => void {
   localSubscribers.add(callback);
   getBroadcastChannel();
@@ -1542,8 +1710,10 @@ export function subscribeRealtime(callback: () => void): () => void {
     };
   }
 
+  const channelSuffix = Math.random().toString(36).slice(2, 8);
+
   const channel = supabase
-    .channel(`domicentral-live-${Math.random().toString(36).slice(2, 8)}`)
+    .channel(`domicentral-live-${channelSuffix}`)
     .on(
       'postgres_changes',
       { event: '*', schema: 'public', table: 'orders' },
@@ -1561,8 +1731,18 @@ export function subscribeRealtime(callback: () => void): () => void {
     )
     .subscribe();
 
+  const settingsChannel = supabase
+    .channel(`domicentral-settings-${channelSuffix}`)
+    .on(
+      'postgres_changes',
+      { event: '*', schema: 'public', table: 'app_settings' },
+      () => callback()
+    )
+    .subscribe();
+
   return () => {
     localSubscribers.delete(callback);
     void supabase.removeChannel(channel);
+    void supabase.removeChannel(settingsChannel);
   };
 }

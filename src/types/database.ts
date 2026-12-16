@@ -120,3 +120,18 @@ export interface DriverDailySummary {
   driver_net_earnings: number;
   total_cash_collected: number;
 }
+
+export type AlertSoundPreset =
+  | 'classic_bell'
+  | 'rappi_chime'
+  | 'moto_siren'
+  | 'soft_radar'
+  | 'custom_audio';
+
+export interface AlertSoundConfig {
+  preset: AlertSoundPreset;
+  custom_audio_data_url: string | null;
+  custom_audio_name: string | null;
+  volume: number;
+  updated_at: string;
+}

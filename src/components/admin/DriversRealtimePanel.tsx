@@ -1,12 +1,14 @@
 'use client';
 
 import React, { useState } from 'react';
+import Link from 'next/link';
 import {
   AlertCircle,
   Ban,
   Bike,
   Check,
   CheckCircle2,
+  Download,
   MapPin,
   MessageCircle,
   Moon,
@@ -14,6 +16,7 @@ import {
   Percent,
   Phone,
   ShieldCheck,
+  Smartphone,
   UserPlus,
   X,
 } from 'lucide-react';
@@ -761,23 +764,51 @@ export function DriversRealtimePanel({
                   )}
                 </div>
 
-                <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-600">
-                  <MapPin className="w-3.5 h-3.5 text-slate-500" />
-                  {driver.last_lat !== null && driver.last_lng !== null ? (
-                    <>
-                      GPS {formatColombiaTime(driver.last_location_at)} (
-                      {driver.last_lat.toFixed(3)}, {driver.last_lng.toFixed(3)})
-                    </>
-                  ) : (
-                    'Sin reporte GPS'
-                  )}
-                </span>
+                <div className="flex items-center gap-1.5">
+                  <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-600">
+                    <MapPin className="w-3.5 h-3.5 text-slate-500" />
+                    {driver.last_lat !== null && driver.last_lng !== null ? (
+                      <>
+                        GPS {formatColombiaTime(driver.last_location_at)} (
+                        {driver.last_lat.toFixed(3)}, {driver.last_lng.toFixed(3)})
+                      </>
+                    ) : (
+                      'Sin reporte GPS'
+                    )}
+                  </span>
+                  {driver.is_online &&
+                    driver.last_lat !== null &&
+                    driver.last_lng !== null && (
+                      <Link
+                        href={`/admin/map?driver=${encodeURIComponent(driver.id)}`}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-[10px] font-extrabold transition-colors"
+                      >
+                        Ver en mapa
+                      </Link>
+                    )}
+                </div>
               </div>
             </div>
           );
         })}
         </div>
       )}
+
+      {/* Enlace directo para compartir la APK Android con los repartidores */}
+      <div className="pt-2 border-t border-slate-200 flex items-center justify-between gap-2 shrink-0">
+        <span className="inline-flex items-center gap-1.5 text-[11px] font-bold text-slate-600">
+          <Smartphone className="w-3.5 h-3.5 text-[#059669]" />
+          App Nativa Android
+        </span>
+        <a
+          href="/downloads/MensajeriaNexa-Repartidor.apk"
+          download="MensajeriaNexa-Repartidor.apk"
+          className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl border border-slate-300 bg-slate-50 hover:bg-emerald-50 hover:border-emerald-400 text-xs font-extrabold text-[#0F172A] transition-colors"
+        >
+          <Download className="w-3.5 h-3.5 text-[#059669]" />
+          Descargar APK
+        </a>
+      </div>
     </section>
   );
 }

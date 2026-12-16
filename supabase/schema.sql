@@ -353,13 +353,39 @@ BEGIN
 END;
 $$;
 
+-- ============================================================================
+-- 6. TABLA: app_settings (Configuración global de Central, ej. sonido de alerta)
+-- ============================================================================
+CREATE TABLE IF NOT EXISTS public.app_settings (
+  key text PRIMARY KEY,
+  value jsonb NOT NULL DEFAULT '{}'::jsonb,
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+
+ALTER TABLE public.app_settings ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "app_settings_authenticated_select" ON public.app_settings;
+CREATE POLICY "app_settings_authenticated_select"
+  ON public.app_settings
+  FOR SELECT
+  TO authenticated
+  USING (true);
+
+DROP POLICY IF EXISTS "app_settings_admin_all" ON public.app_settings;
+CREATE POLICY "app_settings_admin_all"
+  ON public.app_settings
+  FOR ALL
+  TO authenticated
+  USING (public.is_admin())
+  WITH CHECK (public.is_admin());
+
 GRANT USAGE ON SCHEMA public TO authenticated, anon, service_role;
-GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.profiles, public.orders, public.order_offers TO authenticated, service_role;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.profiles, public.orders, public.order_offers, public.app_settings TO authenticated, service_role;
 GRANT USAGE, SELECT ON SEQUENCE public.orders_code_seq TO authenticated, service_role;
 GRANT EXECUTE ON FUNCTION public.is_admin() TO authenticated, anon, service_role;
 GRANT EXECUTE ON FUNCTION public.accept_order(UUID, UUID) TO authenticated, anon, service_role;
 
 -- ============================================================================
--- 6. REALTIME: Publicación en vivo de cambios para Central y Repartidores
+-- 7. REALTIME: Publicación en vivo de cambios para Central y Repartidores
 -- ============================================================================
-ALTER PUBLICATION supabase_realtime ADD TABLE public.orders, public.profiles, public.order_offers;
+ALTER PUBLICATION supabase_realtime ADD TABLE public.orders, public.profiles, public.order_offers, public.app_settings;

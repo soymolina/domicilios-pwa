@@ -1,15 +1,61 @@
 'use client';
 
+import type { AlertSoundConfig, AlertSoundPreset } from '@/types/database';
+
 /**
- * Generador de alertas sonoras 100% basado en Web Audio API (OscillatorNode + GainNode).
- * No depende de ningún archivo .mp3 o .wav externo, evitando errores 404 y bloqueos de red.
+ * Generador de alertas sonoras Web Audio API + soporte para audio personalizado (.mp3/.wav)
+ * con respaldo automático al timbre generado por código para evitar fallos sin red.
  */
 
 type WebkitWindow = Window & {
   webkitAudioContext?: typeof AudioContext;
 };
 
+export interface AlertSoundPresetMeta {
+  id: Exclude<AlertSoundPreset, 'custom_audio'>;
+  name: string;
+  description: string;
+}
+
+export const ALERT_SOUND_PRESETS: AlertSoundPresetMeta[] = [
+  {
+    id: 'classic_bell',
+    name: 'Timbre Doble Clásico',
+    description: 'Doble campana ascendente de alta potencia para uso en moto.',
+  },
+  {
+    id: 'rappi_chime',
+    name: 'Alerta Dinámica (Estilo App)',
+    description: 'Melodía rápida de 4 notas tipo plataforma de domicilios.',
+  },
+  {
+    id: 'moto_siren',
+    name: 'Urgente / Sirena Corta',
+    description: 'Pulso bitonal agudo pensado para ruido fuerte en la calle.',
+  },
+  {
+    id: 'soft_radar',
+    name: 'Sonar Suave',
+    description: 'Campana armónica nítida y menos estridente.',
+  },
+];
+
 let sharedAudioContext: AudioContext | null = null;
+let activeSoundConfig: AlertSoundConfig = {
+  preset: 'classic_bell',
+  custom_audio_data_url: null,
+  custom_audio_name: null,
+  volume: 0.9,
+  updated_at: '2026-01-01T00:00:00.000Z',
+};
+
+export function setActiveAlertSoundConfig(config: AlertSoundConfig): void {
+  activeSoundConfig = { ...config };
+}
+
+export function getActiveAlertSoundConfig(): AlertSoundConfig {
+  return { ...activeSoundConfig };
+}
 
 function getOrCreateAudioContext(): AudioContext | null {
   if (typeof window === 'undefined') {
@@ -40,8 +86,7 @@ export function isAudioUnlocked(): boolean {
 }
 
 /**
- * Desbloquea el AudioContext tras un gesto del usuario (activar switch de conexión,
- * tocar pantalla o pulsar "Probar timbre").
+ * Desbloquea el AudioContext tras un gesto del usuario en la app móvil.
  */
 export async function unlockAudioContext(): Promise<boolean> {
   const ctx = getOrCreateAudioContext();
@@ -76,22 +121,20 @@ function scheduleBellNote(
   frequencyHz: number,
   startTime: number,
   durationSec: number,
-  peakGain = 0.28
+  peakGain = 0.28,
+  wave: OscillatorType = 'triangle'
 ): void {
-  // Oscilador principal (triangle: cuerpo cálido y audible en parlante de celular en la calle)
   const mainOsc = ctx.createOscillator();
   const harmonicOsc = ctx.createOscillator();
   const noteGain = ctx.createGain();
   const harmonicGain = ctx.createGain();
 
-  mainOsc.type = 'triangle';
+  mainOsc.type = wave;
   mainOsc.frequency.setValueAtTime(frequencyHz, startTime);
 
-  // Armónico superior suave (octava brillante tipo campana)
   harmonicOsc.type = 'sine';
   harmonicOsc.frequency.setValueAtTime(frequencyHz * 2, startTime);
 
-  // Envolvente ADSR limpia sin clics
   noteGain.gain.setValueAtTime(0.0001, startTime);
   noteGain.gain.linearRampToValueAtTime(peakGain, startTime + 0.014);
   noteGain.gain.exponentialRampToValueAtTime(
@@ -117,46 +160,110 @@ function scheduleBellNote(
   harmonicOsc.stop(startTime + durationSec + 0.02);
 }
 
-/**
- * Reproduce el timbre potente de nuevo pedido / oferta exclusiva (campana doble de despacho:
- * secuencia ascendente 880 Hz -> 1174.66 Hz -> 1318.51 Hz repetida dos veces).
- */
-export async function playNewOrderAlert(): Promise<boolean> {
+async function playSynthesizedPreset(
+  preset: Exclude<AlertSoundPreset, 'custom_audio'>,
+  volume: number
+): Promise<boolean> {
   const ctx = getOrCreateAudioContext();
-  if (!ctx) {
-    return false;
-  }
+  if (!ctx) return false;
 
   try {
     if (ctx.state === 'suspended') {
       await ctx.resume();
     }
 
+    const scale = Math.min(1.15, Math.max(0.25, volume));
     const base = ctx.currentTime + 0.01;
 
-    // Primera campana ascendente (La5 -> Re6 -> Mi6)
-    scheduleBellNote(ctx, 880, base, 0.14, 0.32);
-    scheduleBellNote(ctx, 1174.66, base + 0.11, 0.14, 0.34);
-    scheduleBellNote(ctx, 1318.51, base + 0.22, 0.24, 0.36);
-
-    // Segunda campana de confirmación para máxima audibilidad en exteriores
-    const secondBell = base + 0.48;
-    scheduleBellNote(ctx, 880, secondBell, 0.14, 0.32);
-    scheduleBellNote(ctx, 1174.66, secondBell + 0.11, 0.14, 0.35);
-    scheduleBellNote(ctx, 1567.98, secondBell + 0.22, 0.32, 0.38);
-
-    if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
-      try {
-        navigator.vibrate([180, 90, 220]);
-      } catch {
-        // Ignorar si el navegador restringe vibración
+    if (preset === 'rappi_chime') {
+      // Melodía enérgica de 4 notas ascendentes con remate brillante
+      scheduleBellNote(ctx, 659.25, base, 0.1, 0.28 * scale, 'triangle');
+      scheduleBellNote(ctx, 880, base + 0.09, 0.1, 0.31 * scale, 'triangle');
+      scheduleBellNote(ctx, 1174.66, base + 0.18, 0.11, 0.34 * scale, 'triangle');
+      scheduleBellNote(ctx, 1567.98, base + 0.27, 0.28, 0.38 * scale, 'triangle');
+      scheduleBellNote(ctx, 1174.66, base + 0.62, 0.1, 0.3 * scale, 'triangle');
+      scheduleBellNote(ctx, 1567.98, base + 0.72, 0.32, 0.38 * scale, 'triangle');
+    } else if (preset === 'moto_siren') {
+      // Doble pulso bitonal de alta visibilidad auditiva
+      for (let i = 0; i < 3; i += 1) {
+        const offset = base + i * 0.28;
+        scheduleBellNote(ctx, 1100, offset, 0.12, 0.32 * scale, 'sawtooth');
+        scheduleBellNote(ctx, 1480, offset + 0.12, 0.13, 0.34 * scale, 'sawtooth');
       }
+    } else if (preset === 'soft_radar') {
+      // Campana armónica nítida
+      scheduleBellNote(ctx, 523.25, base, 0.22, 0.24 * scale, 'sine');
+      scheduleBellNote(ctx, 783.99, base + 0.14, 0.28, 0.28 * scale, 'sine');
+      scheduleBellNote(ctx, 1046.5, base + 0.3, 0.4, 0.3 * scale, 'sine');
+    } else {
+      // classic_bell: Doble campana ascendente (La5 -> Re6 -> Mi6 / Sol6)
+      scheduleBellNote(ctx, 880, base, 0.14, 0.32 * scale, 'triangle');
+      scheduleBellNote(ctx, 1174.66, base + 0.11, 0.14, 0.34 * scale, 'triangle');
+      scheduleBellNote(ctx, 1318.51, base + 0.22, 0.24, 0.36 * scale, 'triangle');
+
+      const secondBell = base + 0.48;
+      scheduleBellNote(ctx, 880, secondBell, 0.14, 0.32 * scale, 'triangle');
+      scheduleBellNote(
+        ctx,
+        1174.66,
+        secondBell + 0.11,
+        0.14,
+        0.35 * scale,
+        'triangle'
+      );
+      scheduleBellNote(
+        ctx,
+        1567.98,
+        secondBell + 0.22,
+        0.32,
+        0.38 * scale,
+        'triangle'
+      );
     }
 
     return ctx.state === 'running';
   } catch {
     return false;
   }
+}
+
+function triggerAlertVibration(): void {
+  if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+    try {
+      navigator.vibrate([180, 90, 220]);
+    } catch {
+      // Ignorar si el navegador restringe vibración
+    }
+  }
+}
+
+/**
+ * Reproduce la alerta configurada (audio propio de la central o tono Web Audio),
+ * con respaldo automático al timbre clásico si el archivo falla o el navegador lo bloquea.
+ */
+export async function playNewOrderAlert(
+  overrideConfig?: AlertSoundConfig
+): Promise<boolean> {
+  const cfg = overrideConfig ?? activeSoundConfig;
+  const vol = Math.min(1, Math.max(0.3, Number(cfg.volume) || 0.9));
+
+  triggerAlertVibration();
+
+  if (cfg.preset === 'custom_audio' && cfg.custom_audio_data_url) {
+    try {
+      const audio = new Audio(cfg.custom_audio_data_url);
+      audio.volume = vol;
+      await audio.play();
+      return true;
+    } catch {
+      // Respaldo inmediato al timbre Web Audio si falla el audio personalizado
+      return playSynthesizedPreset('classic_bell', vol);
+    }
+  }
+
+  const synthPreset: Exclude<AlertSoundPreset, 'custom_audio'> =
+    cfg.preset === 'custom_audio' ? 'classic_bell' : cfg.preset;
+  return playSynthesizedPreset(synthPreset, vol);
 }
 
 /**

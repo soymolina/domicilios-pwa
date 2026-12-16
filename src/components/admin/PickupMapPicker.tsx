@@ -313,7 +313,7 @@ export default function PickupMapPicker({
     if (!map || appliedThemeRef.current === mapTheme) return;
 
     appliedThemeRef.current = mapTheme;
-    map.setStyle(MAP_STYLES[mapTheme]);
+    map.setStyle(MAP_STYLES[mapTheme], { diff: false });
   }, [mapTheme]);
 
   // Sincronización de marcadores de repartidores, recogida, entrega y ruta
