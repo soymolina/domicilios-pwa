@@ -691,11 +691,33 @@ function DriverHomeWorkspace({
       evaluateDispatchFlow(ordersRef.current, activeOfferRef.current, now);
     }, 250);
 
+    const soundInterval = window.setInterval(() => {
+      if (!active) return;
+      syncSoundConfig();
+    }, 10_000);
+
+    const handleVisibilityOrFocus = () => {
+      if (!active) return;
+      if (
+        typeof document !== 'undefined' &&
+        document.visibilityState === 'hidden'
+      ) {
+        return;
+      }
+      syncSoundConfig();
+    };
+
+    window.addEventListener('focus', handleVisibilityOrFocus);
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+
     return () => {
       active = false;
       unsubscribe();
       window.clearInterval(tickInterval);
       window.clearInterval(clockInterval);
+      window.clearInterval(soundInterval);
+      window.removeEventListener('focus', handleVisibilityOrFocus);
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
     };
   }, [evaluateDispatchFlow, syncDriverOrdersAndOffers, syncSoundConfig]);
 
@@ -868,6 +890,7 @@ function DriverHomeWorkspace({
     if (refreshingData) return;
     setRefreshingData(true);
     try {
+      syncSoundConfig();
       await Promise.all([refreshSession(), syncDriverOrdersAndOffers()]);
       showToast('Estado y balance actualizados.');
     } finally {
