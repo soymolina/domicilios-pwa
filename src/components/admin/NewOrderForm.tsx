@@ -22,7 +22,7 @@ import type {
   PaymentMethod,
   Profile,
 } from '@/types/database';
-import { createOrder } from '@/lib/dataService';
+import { createOrder, getCurrentAccessToken } from '@/lib/dataService';
 import { formatCOP } from '@/lib/format';
 import { DEFAULT_CITY_CENTER } from '@/lib/geo';
 import type { GeoCoords } from '@/components/admin/PickupMapPicker';
@@ -78,10 +78,14 @@ export function NewOrderForm({ drivers, onOrderCreated }: NewOrderFormProps) {
   const resolveAddressFromCoords = async (coords: GeoCoords): Promise<string> => {
     const fallback = `Pin (${coords.lat.toFixed(4)}, ${coords.lng.toFixed(4)})`;
     try {
+      const token = await getCurrentAccessToken();
       const res = await fetch(
         `/api/geocode/reverse?lat=${encodeURIComponent(
           String(coords.lat)
-        )}&lng=${encodeURIComponent(String(coords.lng))}`
+        )}&lng=${encodeURIComponent(String(coords.lng))}`,
+        {
+          headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+        }
       );
       if (!res.ok) return fallback;
       const data = (await res.json()) as { address?: string };

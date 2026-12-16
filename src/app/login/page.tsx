@@ -45,7 +45,7 @@ export default function LoginPage() {
   const refreshData = async () => {
     const [profile, driverList] = await Promise.all([
       getCurrentProfile(),
-      getDrivers(),
+      demoActive ? getDrivers() : Promise.resolve<Profile[]>([]),
     ]);
     setCurrentUser(profile);
     setDrivers(driverList);

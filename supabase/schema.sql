@@ -44,12 +44,9 @@ BEGIN
     NEW.id,
     COALESCE(NEW.raw_user_meta_data->>'full_name', split_part(NEW.email, '@', 1)),
     NEW.raw_user_meta_data->>'phone',
-    CASE
-      WHEN NEW.raw_user_meta_data->>'role' IN ('admin', 'driver') THEN NEW.raw_user_meta_data->>'role'
-      ELSE 'driver'
-    END,
+    'driver',
     NEW.raw_user_meta_data->>'vehicle_plate',
-    COALESCE((NEW.raw_user_meta_data->>'commission_rate')::numeric(4,2), 0.20)
+    0.20
   )
   ON CONFLICT (id) DO NOTHING;
   RETURN NEW;
@@ -68,22 +65,50 @@ LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = public
 AS $$
+DECLARE
+  v_is_trusted boolean;
 BEGIN
-  IF auth.uid() IS NULL OR public.is_admin() THEN
+  v_is_trusted := (
+    auth.role() = 'service_role'
+    OR (auth.role() IS NULL AND session_user IN ('postgres', 'supabase_admin'))
+    OR public.is_admin()
+  );
+
+  IF v_is_trusted THEN
     IF NEW.is_active = false THEN
       NEW.is_online := false;
     END IF;
     RETURN NEW;
   END IF;
 
-  IF NEW.role IS DISTINCT FROM OLD.role
+  IF NEW.id IS DISTINCT FROM OLD.id
+     OR NEW.role IS DISTINCT FROM OLD.role
      OR NEW.commission_rate IS DISTINCT FROM OLD.commission_rate
-     OR NEW.is_active IS DISTINCT FROM OLD.is_active THEN
+     OR NEW.is_active IS DISTINCT FROM OLD.is_active
+     OR NEW.created_at IS DISTINCT FROM OLD.created_at THEN
     RAISE EXCEPTION 'Solo un administrador puede modificar rol, comisión o estado de la cuenta';
   END IF;
 
   IF OLD.is_active = false AND NEW.is_online = true THEN
     RAISE EXCEPTION 'Tu cuenta está suspendida. Comunícate con la central para habilitarla.';
+  END IF;
+
+  IF NEW.last_lat IS NOT NULL THEN
+    IF NEW.last_lat = 'NaN'::double precision OR NEW.last_lat < -90 OR NEW.last_lat > 90 THEN
+      RAISE EXCEPTION 'Latitud GPS inválida.';
+    END IF;
+  END IF;
+
+  IF NEW.last_lng IS NOT NULL THEN
+    IF NEW.last_lng = 'NaN'::double precision OR NEW.last_lng < -180 OR NEW.last_lng > 180 THEN
+      RAISE EXCEPTION 'Longitud GPS inválida.';
+    END IF;
+  END IF;
+
+  IF NEW.last_lat IS DISTINCT FROM OLD.last_lat
+     OR NEW.last_lng IS DISTINCT FROM OLD.last_lng
+     OR NEW.last_location_at IS DISTINCT FROM OLD.last_location_at THEN
+    NEW.last_location_at := now();
   END IF;
 
   RETURN NEW;
@@ -131,8 +156,88 @@ CREATE INDEX IF NOT EXISTS idx_orders_driver_status
 CREATE INDEX IF NOT EXISTS idx_orders_delivered_at
   ON public.orders (delivered_at DESC);
 
+-- Trigger de seguridad: impedir que repartidores alteren tarifas, direcciones o salten estados
+CREATE OR REPLACE FUNCTION public.protect_order_driver_fields()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_is_trusted boolean;
+BEGIN
+  v_is_trusted := (
+    auth.role() = 'service_role'
+    OR (auth.role() IS NULL AND session_user IN ('postgres', 'supabase_admin'))
+    OR public.is_admin()
+  );
+
+  IF v_is_trusted THEN
+    RETURN NEW;
+  END IF;
+
+  IF NEW.id IS DISTINCT FROM OLD.id
+     OR NEW.order_code IS DISTINCT FROM OLD.order_code
+     OR NEW.client_name IS DISTINCT FROM OLD.client_name
+     OR NEW.client_phone IS DISTINCT FROM OLD.client_phone
+     OR NEW.pickup_address IS DISTINCT FROM OLD.pickup_address
+     OR NEW.pickup_lat IS DISTINCT FROM OLD.pickup_lat
+     OR NEW.pickup_lng IS DISTINCT FROM OLD.pickup_lng
+     OR NEW.delivery_address IS DISTINCT FROM OLD.delivery_address
+     OR NEW.delivery_lat IS DISTINCT FROM OLD.delivery_lat
+     OR NEW.delivery_lng IS DISTINCT FROM OLD.delivery_lng
+     OR NEW.notes IS DISTINCT FROM OLD.notes
+     OR NEW.delivery_fee IS DISTINCT FROM OLD.delivery_fee
+     OR NEW.cash_to_collect IS DISTINCT FROM OLD.cash_to_collect
+     OR NEW.payment_method IS DISTINCT FROM OLD.payment_method
+     OR NEW.dispatch_mode IS DISTINCT FROM OLD.dispatch_mode
+     OR NEW.created_at IS DISTINCT FROM OLD.created_at THEN
+    RAISE EXCEPTION 'Solo la central puede modificar tarifas, direcciones o datos del pedido.';
+  END IF;
+
+  IF current_setting('app.internal_accept_order', true) = 'true'
+     AND OLD.status = 'pending'
+     AND NEW.status = 'accepted'
+     AND NEW.driver_id = auth.uid() THEN
+    RETURN NEW;
+  END IF;
+
+  IF OLD.driver_id IS DISTINCT FROM auth.uid()
+     OR NEW.driver_id IS DISTINCT FROM OLD.driver_id
+     OR NEW.accepted_at IS DISTINCT FROM OLD.accepted_at THEN
+    RAISE EXCEPTION 'No autorizado para reasignar pedidos o alterar fechas.';
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1
+    FROM public.profiles p
+    WHERE p.id = auth.uid()
+      AND p.is_active IS TRUE
+  ) THEN
+    RAISE EXCEPTION 'Tu cuenta está suspendida por la central.';
+  END IF;
+
+  IF OLD.status = 'accepted' AND NEW.status = 'picked_up' THEN
+    NEW.picked_up_at := now();
+    NEW.delivered_at := OLD.delivered_at;
+    RETURN NEW;
+  ELSIF OLD.status = 'picked_up' AND NEW.status = 'delivered' THEN
+    NEW.picked_up_at := OLD.picked_up_at;
+    NEW.delivered_at := now();
+    RETURN NEW;
+  END IF;
+
+  RAISE EXCEPTION 'Transición de estado no permitida para el repartidor.';
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_protect_order_driver_fields ON public.orders;
+CREATE TRIGGER trg_protect_order_driver_fields
+  BEFORE UPDATE ON public.orders
+  FOR EACH ROW EXECUTE FUNCTION public.protect_order_driver_fields();
+
 -- ============================================================================
--- 3. TABLA: order_offers (Ofertas secuenciales de 25s para modo "nearest")
+-- 3. TABLA: order_offers (Ofertas secuenciales de 30s para modo "nearest")
 -- ============================================================================
 CREATE TABLE IF NOT EXISTS public.order_offers (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -156,7 +261,7 @@ ALTER TABLE public.profiles ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.orders ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.order_offers ENABLE ROW LEVEL SECURITY;
 
--- Función auxiliar sin recursión para verificar si el usuario autenticado es admin
+-- Función auxiliar sin recursión para verificar si el usuario autenticado es admin activo
 CREATE OR REPLACE FUNCTION public.is_admin()
 RETURNS boolean
 LANGUAGE sql
@@ -169,6 +274,7 @@ AS $$
     FROM public.profiles
     WHERE id = auth.uid()
       AND role = 'admin'
+      AND is_active IS TRUE
   );
 $$;
 
@@ -182,11 +288,12 @@ CREATE POLICY "profiles_admin_all"
   WITH CHECK (public.is_admin());
 
 DROP POLICY IF EXISTS "profiles_authenticated_select" ON public.profiles;
-CREATE POLICY "profiles_authenticated_select"
+DROP POLICY IF EXISTS "profiles_driver_select_own" ON public.profiles;
+CREATE POLICY "profiles_driver_select_own"
   ON public.profiles
   FOR SELECT
   TO authenticated
-  USING (true);
+  USING (id = auth.uid());
 
 DROP POLICY IF EXISTS "profiles_driver_update_own" ON public.profiles;
 CREATE POLICY "profiles_driver_update_own"
@@ -218,7 +325,19 @@ CREATE POLICY "orders_driver_select_pending_or_own"
         SELECT 1
         FROM public.profiles p
         WHERE p.id = auth.uid()
-          AND p.is_active = true
+          AND p.is_active IS TRUE
+          AND p.is_online IS TRUE
+      )
+      AND (
+        dispatch_mode = 'first_come'
+        OR EXISTS (
+          SELECT 1
+          FROM public.order_offers oo
+          WHERE oo.order_id = orders.id
+            AND oo.driver_id = auth.uid()
+            AND oo.status = 'offered'
+            AND oo.expires_at > now()
+        )
       )
     )
   );
@@ -248,12 +367,6 @@ CREATE POLICY "order_offers_driver_select_own"
   USING (driver_id = auth.uid());
 
 DROP POLICY IF EXISTS "order_offers_driver_update_own" ON public.order_offers;
-CREATE POLICY "order_offers_driver_update_own"
-  ON public.order_offers
-  FOR UPDATE
-  TO authenticated
-  USING (driver_id = auth.uid())
-  WITH CHECK (driver_id = auth.uid());
 
 -- ============================================================================
 -- 5. FUNCIÓN RPC ATÓMICA CRÍTICA: accept_order (Control de Concurrencia FOR UPDATE)
@@ -268,21 +381,58 @@ SECURITY DEFINER
 SET search_path = public
 AS $$
 DECLARE
+  v_is_trusted boolean;
   v_order public.orders%ROWTYPE;
+  v_driver_role text;
   v_driver_active boolean;
+  v_driver_online boolean;
   v_has_valid_offer boolean;
-  v_has_other_active_offer boolean;
 BEGIN
-  -- Verificar que el repartidor tenga la cuenta habilitada por la central
-  SELECT is_active
-  INTO v_driver_active
-  FROM public.profiles
-  WHERE id = p_driver_id;
+  v_is_trusted := (
+    auth.role() = 'service_role'
+    OR (auth.role() IS NULL AND session_user IN ('postgres', 'supabase_admin'))
+    OR public.is_admin()
+  );
 
-  IF v_driver_active IS NOT TRUE THEN
+  IF NOT v_is_trusted THEN
+    IF auth.uid() IS NULL OR p_driver_id IS DISTINCT FROM auth.uid() THEN
+      RETURN jsonb_build_object(
+        'success', false,
+        'message', 'No autorizado para aceptar pedidos en nombre de otro repartidor.'
+      );
+    END IF;
+  END IF;
+
+  -- Verificar que el repartidor exista, sea driver, esté activo y conectado
+  SELECT role, is_active, is_online
+  INTO v_driver_role, v_driver_active, v_driver_online
+  FROM public.profiles
+  WHERE id = p_driver_id
+  FOR UPDATE;
+
+  IF NOT FOUND OR v_driver_role <> 'driver' OR v_driver_active IS NOT TRUE THEN
     RETURN jsonb_build_object(
       'success', false,
       'message', 'Tu cuenta está suspendida por la central. Comunícate para habilitar tu servicio.'
+    );
+  END IF;
+
+  IF v_driver_online IS NOT TRUE THEN
+    RETURN jsonb_build_object(
+      'success', false,
+      'message', 'Debes estar conectado para aceptar pedidos.'
+    );
+  END IF;
+
+  IF EXISTS (
+    SELECT 1
+    FROM public.orders
+    WHERE driver_id = p_driver_id
+      AND status IN ('accepted', 'picked_up')
+  ) THEN
+    RETURN jsonb_build_object(
+      'success', false,
+      'message', 'Ya tienes un pedido en curso. Entrégalo antes de aceptar otro.'
     );
   END IF;
 
@@ -300,7 +450,7 @@ BEGIN
     );
   END IF;
 
-  -- Si el pedido está en modo "nearest", validar oferta vigente para este repartidor o ausencia de candidato activo
+  -- Si el pedido está en modo "nearest", validar oferta vigente para este repartidor
   IF v_order.dispatch_mode = 'nearest' THEN
     SELECT EXISTS (
       SELECT 1
@@ -311,30 +461,25 @@ BEGIN
         AND expires_at > now()
     ) INTO v_has_valid_offer;
 
-    SELECT EXISTS (
-      SELECT 1
-      FROM public.order_offers
-      WHERE order_id = p_order_id
-        AND driver_id <> p_driver_id
-        AND status = 'offered'
-        AND expires_at > now()
-    ) INTO v_has_other_active_offer;
-
-    IF NOT v_has_valid_offer AND v_has_other_active_offer THEN
+    IF NOT v_has_valid_offer THEN
       RETURN jsonb_build_object(
         'success', false,
-        'message', 'Este pedido ya fue tomado por otro repartidor'
+        'message', 'Este pedido está asignado en oferta a otro repartidor o la oferta expiró.'
       );
     END IF;
   END IF;
 
   -- Asignar atómicamente el pedido al repartidor
+  PERFORM set_config('app.internal_accept_order', 'true', true);
+
   UPDATE public.orders
   SET
     status = 'accepted',
     driver_id = p_driver_id,
     accepted_at = now()
   WHERE id = p_order_id;
+
+  PERFORM set_config('app.internal_accept_order', 'false', true);
 
   -- Cerrar ofertas asociadas en order_offers
   UPDATE public.order_offers
@@ -379,11 +524,18 @@ CREATE POLICY "app_settings_admin_all"
   USING (public.is_admin())
   WITH CHECK (public.is_admin());
 
-GRANT USAGE ON SCHEMA public TO authenticated, anon, service_role;
+REVOKE ALL ON TABLE public.profiles, public.orders, public.order_offers, public.app_settings FROM anon;
+REVOKE ALL ON SEQUENCE public.orders_code_seq FROM anon;
+REVOKE ALL ON FUNCTION public.is_admin() FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION public.accept_order(UUID, UUID) FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION public.protect_profile_admin_fields() FROM PUBLIC, anon;
+REVOKE ALL ON FUNCTION public.protect_order_driver_fields() FROM PUBLIC, anon;
+
+GRANT USAGE ON SCHEMA public TO authenticated, service_role;
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.profiles, public.orders, public.order_offers, public.app_settings TO authenticated, service_role;
 GRANT USAGE, SELECT ON SEQUENCE public.orders_code_seq TO authenticated, service_role;
-GRANT EXECUTE ON FUNCTION public.is_admin() TO authenticated, anon, service_role;
-GRANT EXECUTE ON FUNCTION public.accept_order(UUID, UUID) TO authenticated, anon, service_role;
+GRANT EXECUTE ON FUNCTION public.is_admin() TO authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.accept_order(UUID, UUID) TO authenticated, service_role;
 
 -- ============================================================================
 -- 7. REALTIME: Publicación en vivo de cambios para Central y Repartidores

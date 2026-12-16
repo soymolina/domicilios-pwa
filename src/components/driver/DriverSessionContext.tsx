@@ -48,17 +48,20 @@ export function DriverSessionProvider({
   const refreshSession = useCallback(async () => {
     const [profile, driversList] = await Promise.all([
       getCurrentProfile(),
-      getDrivers(),
+      demoMode ? getDrivers() : Promise.resolve<Profile[]>([]),
     ]);
     setCurrentProfile(profile);
     setDemoDrivers(driversList);
     setLoadingSession(false);
-  }, []);
+  }, [demoMode]);
 
   useEffect(() => {
     let mounted = true;
 
-    Promise.all([getCurrentProfile(), getDrivers()])
+    Promise.all([
+      getCurrentProfile(),
+      demoMode ? getDrivers() : Promise.resolve<Profile[]>([]),
+    ])
       .then(([profile, driversList]) => {
         if (!mounted) return;
         setCurrentProfile(profile);
@@ -71,7 +74,10 @@ export function DriverSessionProvider({
       });
 
     const unsubscribe = subscribeRealtime(() => {
-      Promise.all([getCurrentProfile(), getDrivers()])
+      Promise.all([
+        getCurrentProfile(),
+        demoMode ? getDrivers() : Promise.resolve<Profile[]>([]),
+      ])
         .then(([profile, driversList]) => {
           if (!mounted) return;
           setCurrentProfile(profile);
@@ -86,7 +92,7 @@ export function DriverSessionProvider({
       mounted = false;
       unsubscribe();
     };
-  }, []);
+  }, [demoMode]);
 
   const activateDemoDriver = useCallback(async (driverId?: string) => {
     setSwitchingDriver(true);

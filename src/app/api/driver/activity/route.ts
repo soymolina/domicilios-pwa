@@ -278,6 +278,19 @@ export async function POST(request: Request) {
       action === 'offline_self' ||
       action === 'disconnect_inactivity'
     ) {
+      if (
+        (action === 'online' || action === 'ensure_online_since') &&
+        callerProfile.is_active === false
+      ) {
+        return NextResponse.json(
+          {
+            error:
+              'Tu cuenta está suspendida por la central. Comunícate para habilitar tu servicio.',
+          },
+          { status: 403 }
+        );
+      }
+
       const driverId = callerProfile.id;
       const activityMap = await readDriverActivityMap(adminClient);
       const prev = activityMap[driverId];

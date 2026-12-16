@@ -310,6 +310,14 @@ export function isDemoMode(): boolean {
   return !hasSupabaseEnv;
 }
 
+export async function getCurrentAccessToken(): Promise<string | null> {
+  if (isDemoMode()) return null;
+  const supabase = getSupabaseClient();
+  if (!supabase) return null;
+  const { data } = await supabase.auth.getSession();
+  return data.session?.access_token ?? null;
+}
+
 export async function getCurrentProfile(): Promise<Profile | null> {
   if (isDemoMode()) {
     const state = readDemoState();
@@ -597,14 +605,24 @@ export async function createOrder(input: CreateOrderInput): Promise<Order> {
 
   if (created.dispatch_mode === 'nearest' && typeof fetch !== 'undefined') {
     try {
-      const res = await fetch('/api/dispatch/nearest', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: 'dispatch_order', orderId: created.id }),
-      });
-      const json = (await res.json()) as { alerts?: DispatchAlert[] };
-      if (Array.isArray(json.alerts) && json.alerts.length > 0) {
-        supabaseAlertsCache = [...json.alerts, ...supabaseAlertsCache];
+      const { data: sessionData } = await supabase.auth.getSession();
+      const accessToken = sessionData.session?.access_token;
+      if (accessToken) {
+        const res = await fetch('/api/dispatch/nearest', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${accessToken}`,
+          },
+          body: JSON.stringify({
+            action: 'dispatch_order',
+            orderId: created.id,
+          }),
+        });
+        const json = (await res.json()) as { alerts?: DispatchAlert[] };
+        if (Array.isArray(json.alerts) && json.alerts.length > 0) {
+          supabaseAlertsCache = [...json.alerts, ...supabaseAlertsCache];
+        }
       }
     } catch {
       // Non-fatal: periodic tickNearestOffers handles retry
@@ -1438,14 +1456,20 @@ export async function rejectOrderOffer(
   }
 
   if (typeof fetch !== 'undefined') {
-    const res = await fetch('/api/dispatch/nearest', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ action: 'reject', offerId, driverId }),
-    });
-    const json = (await res.json()) as { alerts?: DispatchAlert[] };
-    if (Array.isArray(json.alerts) && json.alerts.length > 0) {
-      supabaseAlertsCache = [...json.alerts, ...supabaseAlertsCache];
+    const token = await getCurrentAccessToken();
+    if (token) {
+      const res = await fetch('/api/dispatch/nearest', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ action: 'reject', offerId }),
+      });
+      const json = (await res.json()) as { alerts?: DispatchAlert[] };
+      if (Array.isArray(json.alerts) && json.alerts.length > 0) {
+        supabaseAlertsCache = [...json.alerts, ...supabaseAlertsCache];
+      }
     }
   }
   notifyRealtimeSubscribers();
@@ -1484,9 +1508,14 @@ export async function tickNearestOffers(): Promise<void> {
 
   if (typeof fetch !== 'undefined') {
     try {
+      const token = await getCurrentAccessToken();
+      if (!token) return;
       const res = await fetch('/api/dispatch/nearest', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
         body: JSON.stringify({ action: 'tick' }),
       });
       const json = (await res.json()) as { alerts?: DispatchAlert[] };

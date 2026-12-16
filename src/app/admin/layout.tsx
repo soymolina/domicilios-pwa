@@ -180,7 +180,7 @@ export default function AdminLayout({
     );
   }
 
-  if (!profile || profile.role !== 'admin') {
+  if (!profile || profile.role !== 'admin' || profile.is_active === false) {
     return (
       <main className="min-h-screen bg-[#F8FAFC] text-[#0F172A] flex items-center justify-center p-4 sm:p-6">
         <div className="bg-white border-2 border-slate-300 rounded-2xl p-6 sm:p-8 shadow-sm max-w-lg w-full space-y-5">
@@ -196,7 +196,9 @@ export default function AdminLayout({
                 Panel Exclusivo de la Central
               </h1>
               <p className="text-sm font-medium text-slate-700 mt-1">
-                {profile
+                {profile?.role === 'admin' && profile.is_active === false
+                  ? `Tu cuenta de administrador (${profile.full_name}) está suspendida. Comunícate con la central principal para habilitarla.`
+                  : profile
                   ? `Actualmente tienes activa una sesión de repartidor (${profile.full_name}). Para gestionar despacho y cuadre de caja necesitas ingresar como Administrador.`
                   : 'No hay una sesión activa de Administrador en esta pestaña.'}
               </p>
