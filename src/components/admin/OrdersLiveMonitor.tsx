@@ -14,11 +14,23 @@ import {
   Phone,
   RefreshCw,
   RotateCcw,
+  ShieldAlert,
+  ShieldCheck,
   UserCheck,
   XCircle,
 } from 'lucide-react';
-import type { Order, OrderOffer, Profile } from '@/types/database';
-import { cancelOrder, reassignOrder, releaseOrder } from '@/lib/dataService';
+import type {
+  Order,
+  OrderIntegrityMap,
+  OrderOffer,
+  Profile,
+} from '@/types/database';
+import {
+  cancelOrder,
+  reassignOrder,
+  releaseOrder,
+  updateOrderStatus,
+} from '@/lib/dataService';
 import {
   buildGoogleMapsNavUrl,
   buildWhatsAppUrl,
@@ -28,6 +40,11 @@ import {
   toColombiaDateKey,
 } from '@/lib/format';
 import { haversineDistanceKm } from '@/lib/geo';
+import {
+  analyzeOrderSuspicion,
+  formatDistanceMeters,
+  formatDurationShort,
+} from '@/lib/orderIntegrity';
 
 type MonitorTab = 'pending' | 'active' | 'delivered_today' | 'cancelled';
 
@@ -36,6 +53,7 @@ interface OrdersLiveMonitorProps {
   drivers: Profile[];
   offers: OrderOffer[];
   nowMs: number;
+  orderIntegrityMap?: OrderIntegrityMap;
   onActionCompleted?: () => void;
 }
 
@@ -62,6 +80,7 @@ export function OrdersLiveMonitor({
   drivers,
   offers,
   nowMs,
+  orderIntegrityMap = {},
   onActionCompleted,
 }: OrdersLiveMonitorProps) {
   const [activeTab, setActiveTab] = useState<MonitorTab>('pending');
@@ -91,6 +110,10 @@ export function OrdersLiveMonitor({
     );
     return elapsedSec >= 120;
   }).length;
+
+  const suspiciousTodayOrders = deliveredTodayOrders.filter(
+    (o) => analyzeOrderSuspicion(o, orderIntegrityMap[o.id]).isSuspicious
+  );
 
   const displayedOrders =
     activeTab === 'pending'
@@ -155,6 +178,39 @@ export function OrdersLiveMonitor({
     }
   };
 
+  const handleForceStep = async (
+    order: Order,
+    targetStatus: 'picked_up' | 'delivered'
+  ) => {
+    const stepQuestion =
+      targetStatus === 'picked_up'
+        ? `¿Confirmar manualmente que el pedido ${order.order_code} ya fue RECOGIDO (omitiendo geocerca GPS)?`
+        : `¿Confirmar manualmente que el pedido ${order.order_code} ya fue ENTREGADO (omitiendo geocerca GPS)?`;
+
+    if (typeof window !== 'undefined' && !window.confirm(stepQuestion)) {
+      return;
+    }
+
+    setBusyOrderId(order.id);
+    try {
+      await updateOrderStatus(order.id, targetStatus, { forceByAdmin: true });
+      showToast(
+        targetStatus === 'picked_up'
+          ? `Pedido ${order.order_code} marcado como RECOGIDO por central.`
+          : `Pedido ${order.order_code} marcado como ENTREGADO por central.`
+      );
+      onActionCompleted?.();
+    } catch (err) {
+      showToast(
+        err instanceof Error
+          ? err.message
+          : 'No fue posible confirmar manualmente este pedido.'
+      );
+    } finally {
+      setBusyOrderId(null);
+    }
+  };
+
   return (
     <section className="bg-white border-2 border-slate-300 rounded-2xl p-4 shadow-xs flex flex-col h-full gap-3">
       <div className="flex flex-wrap items-center justify-between gap-2 border-b-2 border-slate-100 pb-2.5 shrink-0">
@@ -163,19 +219,35 @@ export function OrdersLiveMonitor({
             Monitor de Pedidos en Vivo
           </h2>
           <p className="text-[11px] font-semibold text-slate-600">
-            Espera (alerta roja a los 2 min), cercanía 25s y reasignación
+            Espera (alerta roja a los 2 min), cercanía 25s y alertas GPS
           </p>
         </div>
 
-        {overduePendingCount > 0 && (
-          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-[#DC2626] text-white text-xs font-black animate-pulse">
-            <AlertTriangle className="w-3.5 h-3.5" />
-            {overduePendingCount}{' '}
-            {overduePendingCount === 1
-              ? 'pedido supera 2 min'
-              : 'pedidos superan 2 min'}
-          </span>
-        )}
+        <div className="flex flex-wrap items-center gap-1.5">
+          {suspiciousTodayOrders.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setActiveTab('delivered_today')}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-amber-100 hover:bg-amber-200 border border-amber-500 text-[#92400E] text-xs font-black cursor-pointer transition-colors"
+            >
+              <ShieldAlert className="w-3.5 h-3.5 text-[#D97706]" />
+              {suspiciousTodayOrders.length}{' '}
+              {suspiciousTodayOrders.length === 1
+                ? 'entrega sospechosa hoy'
+                : 'entregas sospechosas hoy'}
+            </button>
+          )}
+
+          {overduePendingCount > 0 && (
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-[#DC2626] text-white text-xs font-black animate-pulse">
+              <AlertTriangle className="w-3.5 h-3.5" />
+              {overduePendingCount}{' '}
+              {overduePendingCount === 1
+                ? 'pedido supera 2 min'
+                : 'pedidos superan 2 min'}
+            </span>
+          )}
+        </div>
       </div>
 
       {/* Pestañas filtrables con contadores */}
@@ -241,21 +313,33 @@ export function OrdersLiveMonitor({
           role="tab"
           aria-selected={activeTab === 'delivered_today'}
           onClick={() => setActiveTab('delivered_today')}
-          className={`flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl border-2 text-xs font-extrabold cursor-pointer transition-colors ${
+          className={`flex items-center justify-between gap-1.5 px-2.5 py-2 rounded-xl border-2 text-xs font-extrabold cursor-pointer transition-colors ${
             activeTab === 'delivered_today'
               ? 'bg-[#0F172A] text-white border-[#0F172A]'
+              : suspiciousTodayOrders.length > 0
+              ? 'bg-amber-50 text-[#92400E] border-amber-400 hover:bg-amber-100'
               : 'bg-slate-50 text-slate-800 border-slate-300 hover:bg-slate-100'
           }`}
         >
           <span className="truncate">Entregados</span>
-          <span
-            className={`px-2 py-0.5 rounded-full text-xs font-black ${
-              activeTab === 'delivered_today'
-                ? 'bg-white/20 text-white'
-                : 'bg-slate-200 text-[#0F172A]'
-            }`}
-          >
-            {deliveredTodayOrders.length}
+          <span className="flex items-center gap-1 shrink-0">
+            {suspiciousTodayOrders.length > 0 && (
+              <span
+                title={`${suspiciousTodayOrders.length} entregas sospechosas`}
+                className="px-1.5 py-0.5 rounded-full text-[10px] font-black bg-[#DC2626] text-white"
+              >
+                !{suspiciousTodayOrders.length}
+              </span>
+            )}
+            <span
+              className={`px-2 py-0.5 rounded-full text-xs font-black ${
+                activeTab === 'delivered_today'
+                  ? 'bg-white/20 text-white'
+                  : 'bg-slate-200 text-[#0F172A]'
+              }`}
+            >
+              {deliveredTodayOrders.length}
+            </span>
           </span>
         </button>
 
@@ -370,13 +454,21 @@ export function OrdersLiveMonitor({
                 '');
 
             const isBusy = busyOrderId === order.id;
+            const audit = orderIntegrityMap[order.id];
+            const suspicion = analyzeOrderSuspicion(order, audit);
+            const isHighSuspicion =
+              suspicion.isSuspicious && suspicion.severity === 'high';
+            const isWarningSuspicion =
+              suspicion.isSuspicious && suspicion.severity === 'warning';
 
             return (
               <article
                 key={order.id}
                 className={`rounded-2xl border-2 p-4 space-y-3 transition-colors ${
-                  isOverduePending
+                  isOverduePending || isHighSuspicion
                     ? 'bg-red-50/90 border-[#DC2626] shadow-sm'
+                    : isWarningSuspicion
+                    ? 'bg-amber-50/75 border-amber-500 shadow-sm'
                     : order.status === 'pending'
                     ? 'bg-amber-50/40 border-amber-400'
                     : order.status === 'accepted' || order.status === 'picked_up'
@@ -436,7 +528,69 @@ export function OrdersLiveMonitor({
                           Cancelado
                         </span>
                       )}
+
+                      {!suspicion.isSuspicious && suspicion.forcedByAdmin && (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-extrabold bg-slate-200 text-slate-800 border border-slate-300">
+                          Confirmado manualmente por central
+                        </span>
+                      )}
+
+                      {!suspicion.isSuspicious &&
+                        !suspicion.forcedByAdmin &&
+                        order.status === 'delivered' &&
+                        audit?.delivery &&
+                        !audit.delivery.gps_simulated &&
+                        audit.delivery.distance_to_target_m !== null && (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-extrabold bg-emerald-50 text-[#065F46] border border-emerald-300">
+                            <ShieldCheck className="w-3 h-3" />
+                            GPS verificado ({formatDistanceMeters(audit.delivery.distance_to_target_m)}
+                            {suspicion.totalDurationSec !== null
+                              ? ` · ${formatDurationShort(suspicion.totalDurationSec)}`
+                              : ''}
+                            )
+                          </span>
+                        )}
                     </div>
+
+                    {suspicion.isSuspicious &&
+                      (order.status === 'picked_up' ||
+                        order.status === 'delivered') && (
+                        <div
+                          role="alert"
+                          className={`mt-1.5 rounded-xl border px-3 py-2 text-xs space-y-1 ${
+                            isHighSuspicion
+                              ? 'bg-red-100/90 border-red-400 text-[#991B1B]'
+                              : 'bg-amber-100/90 border-amber-400 text-[#78350F]'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2 font-black">
+                            <span className="inline-flex items-center gap-1.5">
+                              <ShieldAlert className="w-4 h-4 shrink-0" />
+                              {order.status === 'delivered'
+                                ? 'Alerta: Entrega sospechosa'
+                                : 'Alerta: Recogida sospechosa'}
+                            </span>
+                            {suspicion.totalDurationSec !== null && (
+                              <span className="font-mono text-[11px]">
+                                Total: {formatDurationShort(suspicion.totalDurationSec)}
+                              </span>
+                            )}
+                          </div>
+                          <ul className="list-disc pl-4 font-bold space-y-0.5">
+                            {suspicion.reasons.map((reason) => (
+                              <li key={reason}>{reason}</li>
+                            ))}
+                          </ul>
+                          <p className="text-[11px] font-semibold opacity-90">
+                            Tiempos: Aceptado{' '}
+                            {formatColombiaTime(order.accepted_at)} &rarr; Recogido{' '}
+                            {formatColombiaTime(order.picked_up_at)}
+                            {order.delivered_at
+                              ? ` → Entregado ${formatColombiaTime(order.delivered_at)}`
+                              : ''}
+                          </p>
+                        </div>
+                      )}
 
                     {/* Estado de despacho para pendientes */}
                     {order.status === 'pending' && (
@@ -680,8 +834,34 @@ export function OrdersLiveMonitor({
                       </button>
                     </div>
 
-                    {/* Botones Liberar y Cancelar */}
-                    <div className="flex items-center gap-2 self-end sm:self-auto">
+                    {/* Botones Operativos Admin: Forzar paso (GPS), Liberar y Cancelar */}
+                    <div className="flex flex-wrap items-center gap-2 self-end sm:self-auto">
+                      {order.status === 'accepted' && (
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => void handleForceStep(order, 'picked_up')}
+                          className="inline-flex items-center gap-1 px-3 py-2 rounded-xl border-2 border-emerald-400 bg-emerald-50 hover:bg-emerald-100 text-[#065F46] text-xs font-extrabold cursor-pointer disabled:opacity-50 transition-colors"
+                          title="Confirmar recogida desde la central si falla el GPS del repartidor"
+                        >
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          Forzar Recogido
+                        </button>
+                      )}
+
+                      {order.status === 'picked_up' && (
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => void handleForceStep(order, 'delivered')}
+                          className="inline-flex items-center gap-1 px-3 py-2 rounded-xl border-2 border-emerald-500 bg-emerald-100 hover:bg-emerald-200 text-[#065F46] text-xs font-extrabold cursor-pointer disabled:opacity-50 transition-colors"
+                          title="Confirmar entrega desde la central si falla el GPS del repartidor"
+                        >
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          Forzar Entregado
+                        </button>
+                      )}
+
                       {(order.status === 'accepted' ||
                         order.status === 'picked_up' ||
                         order.dispatch_mode === 'nearest') && (

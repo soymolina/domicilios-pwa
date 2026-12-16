@@ -1620,12 +1620,63 @@ function DriverHomeWorkspace({
     }
   };
 
+  const resolveFreshStepCoordinates = async (): Promise<{
+    driverLat: number | null;
+    driverLng: number | null;
+    gpsAccuracy: number | null;
+    gpsSimulated: boolean;
+  }> => {
+    const latest = latestLivePosRef.current;
+    const isFreshReal =
+      latest &&
+      !latest.simulated &&
+      Date.now() - latest.timestampMs <= 20_000;
+
+    if (isFreshReal) {
+      return {
+        driverLat: latest.lat,
+        driverLng: latest.lng,
+        gpsAccuracy: latest.accuracy,
+        gpsSimulated: false,
+      };
+    }
+
+    const coords = await acquireQuickCoordinates(
+      driver.id,
+      driver.last_lat,
+      driver.last_lng,
+      null
+    );
+
+    if (!coords.simulated) {
+      const freshPos: LivePosition = {
+        lat: coords.lat,
+        lng: coords.lng,
+        heading: latest?.heading ?? null,
+        accuracy: null,
+        simulated: false,
+        timestampMs: Date.now(),
+      };
+      latestLivePosRef.current = freshPos;
+      setLivePosition(freshPos);
+      setGpsMode('real');
+    }
+
+    return {
+      driverLat: coords.lat,
+      driverLng: coords.lng,
+      gpsAccuracy: coords.simulated ? null : latest?.accuracy ?? null,
+      gpsSimulated: coords.simulated,
+    };
+  };
+
   const handleMarkPickedUp = async (orderId: string) => {
     if (statusUpdating) return;
     setStatusUpdating(true);
     setCollisionAlert(null);
     try {
-      const updatedOrder = await updateOrderStatus(orderId, 'picked_up');
+      const gps = await resolveFreshStepCoordinates();
+      const updatedOrder = await updateOrderStatus(orderId, 'picked_up', gps);
       syncSeqRef.current += 1;
       const nextOrders = ordersRef.current.map((o) =>
         o.id === orderId ? updatedOrder : o
@@ -1651,7 +1702,8 @@ function DriverHomeWorkspace({
     setStatusUpdating(true);
     setCollisionAlert(null);
     try {
-      const updatedOrder = await updateOrderStatus(orderId, 'delivered');
+      const gps = await resolveFreshStepCoordinates();
+      const updatedOrder = await updateOrderStatus(orderId, 'delivered', gps);
       syncSeqRef.current += 1;
       const nextOrders = ordersRef.current.map((o) =>
         o.id === orderId ? updatedOrder : o
@@ -2146,6 +2198,11 @@ function DriverHomeWorkspace({
                     <ActiveOrderView
                       order={activeOrder}
                       actionLoading={statusUpdating}
+                      driverLat={currentDriverLat}
+                      driverLng={currentDriverLng}
+                      gpsMode={gpsMode}
+                      gpsAccuracy={livePosition?.accuracy ?? null}
+                      onRefreshGps={handleManualGpsRefresh}
                       onMarkPickedUp={handleMarkPickedUp}
                       onMarkDelivered={handleMarkDelivered}
                     />

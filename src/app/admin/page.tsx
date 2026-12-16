@@ -18,6 +18,7 @@ import type {
   DriverDisconnectReason,
   InactivityDisconnectConfig,
   Order,
+  OrderIntegrityMap,
   OrderOffer,
   Profile,
 } from '@/types/database';
@@ -32,6 +33,7 @@ import {
   getDrivers,
   getInactivityDisconnectConfig,
   getOffers,
+  getOrderIntegrityMap,
   getOrders,
   saveInactivityDisconnectConfig,
   subscribeRealtime,
@@ -55,6 +57,8 @@ export default function AdminCentralPage() {
   const [inactivityConfig, setInactivityConfig] =
     useState<InactivityDisconnectConfig>(() => ({ ...DEFAULT_INACTIVITY_CONFIG }));
   const [activityMap, setActivityMap] = useState<DriverActivityMap>({});
+  const [orderIntegrityMap, setOrderIntegrityMap] =
+    useState<OrderIntegrityMap>({});
   const [driverEmailsById, setDriverEmailsById] = useState<
     Record<string, string>
   >({});
@@ -68,21 +72,30 @@ export default function AdminCentralPage() {
   }, []);
 
   const loadAll = useCallback(async () => {
-    const [ordersList, driversList, offersList, alertsList, cfg, actMap] =
-      await Promise.all([
-        getOrders(),
-        getDrivers(),
-        getOffers(),
-        getDispatchAlerts(),
-        getInactivityDisconnectConfig(),
-        getDriverActivityMap(),
-      ]);
+    const [
+      ordersList,
+      driversList,
+      offersList,
+      alertsList,
+      cfg,
+      actMap,
+      integrityMap,
+    ] = await Promise.all([
+      getOrders(),
+      getDrivers(),
+      getOffers(),
+      getDispatchAlerts(),
+      getInactivityDisconnectConfig(),
+      getDriverActivityMap(),
+      getOrderIntegrityMap(),
+    ]);
     setOrders(ordersList);
     setDrivers(driversList);
     setOffers(offersList);
     setAlerts(alertsList);
     setInactivityConfig(cfg);
     setActivityMap(actMap);
+    setOrderIntegrityMap(integrityMap);
   }, []);
 
   useEffect(() => {
@@ -96,6 +109,7 @@ export default function AdminCentralPage() {
       getDispatchAlerts(),
       getInactivityDisconnectConfig(),
       getDriverActivityMap(),
+      getOrderIntegrityMap(),
       getDriverEmailsForAdmin(),
     ]).then(
       ([
@@ -105,6 +119,7 @@ export default function AdminCentralPage() {
         alertsList,
         cfg,
         actMap,
+        integrityMap,
         emails,
       ]) => {
         if (!active) return;
@@ -114,6 +129,7 @@ export default function AdminCentralPage() {
         setAlerts(alertsList);
         setInactivityConfig(cfg);
         setActivityMap(actMap);
+        setOrderIntegrityMap(integrityMap);
         if (Object.keys(emails).length > 0) {
           setDriverEmailsById(emails);
         }
@@ -385,6 +401,7 @@ export default function AdminCentralPage() {
             drivers={drivers}
             offers={offers}
             nowMs={nowMs}
+            orderIntegrityMap={orderIntegrityMap}
             onActionCompleted={() => void loadAll()}
           />
         </div>

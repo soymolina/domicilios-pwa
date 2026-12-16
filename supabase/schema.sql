@@ -165,6 +165,12 @@ SET search_path = public
 AS $$
 DECLARE
   v_is_trusted boolean;
+  v_driver_lat double precision;
+  v_driver_lng double precision;
+  v_target_lat double precision;
+  v_target_lng double precision;
+  v_cos_val double precision;
+  v_distance_m double precision;
 BEGIN
   v_is_trusted := (
     auth.role() = 'service_role'
@@ -208,20 +214,57 @@ BEGIN
     RAISE EXCEPTION 'No autorizado para reasignar pedidos o alterar fechas.';
   END IF;
 
-  IF NOT EXISTS (
-    SELECT 1
-    FROM public.profiles p
-    WHERE p.id = auth.uid()
-      AND p.is_active IS TRUE
-  ) THEN
+  SELECT p.last_lat, p.last_lng
+  INTO v_driver_lat, v_driver_lng
+  FROM public.profiles p
+  WHERE p.id = auth.uid()
+    AND p.is_active IS TRUE;
+
+  IF NOT FOUND THEN
     RAISE EXCEPTION 'Tu cuenta está suspendida por la central.';
   END IF;
 
   IF OLD.status = 'accepted' AND NEW.status = 'picked_up' THEN
+    IF EXTRACT(EPOCH FROM (now() - COALESCE(OLD.accepted_at, OLD.created_at))) < 15 THEN
+      RAISE EXCEPTION 'Espera al menos 15 segundos antes de confirmar recogida.';
+    END IF;
+    v_target_lat := OLD.pickup_lat;
+    v_target_lng := OLD.pickup_lng;
+    IF v_target_lat IS NOT NULL AND v_target_lng IS NOT NULL THEN
+      IF v_driver_lat IS NULL OR v_driver_lng IS NULL THEN
+        RAISE EXCEPTION 'Activa tu GPS real para confirmar recogida.';
+      END IF;
+      v_cos_val := LEAST(1.0::double precision, GREATEST(-1.0::double precision,
+        sin(radians(v_driver_lat)) * sin(radians(v_target_lat))
+        + cos(radians(v_driver_lat)) * cos(radians(v_target_lat)) * cos(radians(v_target_lng - v_driver_lng))
+      ));
+      v_distance_m := 6371000.0 * acos(v_cos_val);
+      IF v_distance_m > 250.0 THEN
+        RAISE EXCEPTION 'Debes estar a menos de 250 metros del punto de recogida (% m actuales).', round(v_distance_m);
+      END IF;
+    END IF;
     NEW.picked_up_at := now();
     NEW.delivered_at := OLD.delivered_at;
     RETURN NEW;
   ELSIF OLD.status = 'picked_up' AND NEW.status = 'delivered' THEN
+    IF EXTRACT(EPOCH FROM (now() - COALESCE(OLD.picked_up_at, OLD.accepted_at, OLD.created_at))) < 30 THEN
+      RAISE EXCEPTION 'Espera al menos 30 segundos antes de confirmar entrega.';
+    END IF;
+    v_target_lat := OLD.delivery_lat;
+    v_target_lng := OLD.delivery_lng;
+    IF v_target_lat IS NOT NULL AND v_target_lng IS NOT NULL THEN
+      IF v_driver_lat IS NULL OR v_driver_lng IS NULL THEN
+        RAISE EXCEPTION 'Activa tu GPS real para confirmar entrega.';
+      END IF;
+      v_cos_val := LEAST(1.0::double precision, GREATEST(-1.0::double precision,
+        sin(radians(v_driver_lat)) * sin(radians(v_target_lat))
+        + cos(radians(v_driver_lat)) * cos(radians(v_target_lat)) * cos(radians(v_target_lng - v_driver_lng))
+      ));
+      v_distance_m := 6371000.0 * acos(v_cos_val);
+      IF v_distance_m > 250.0 THEN
+        RAISE EXCEPTION 'Debes estar a menos de 250 metros del punto de entrega (% m actuales).', round(v_distance_m);
+      END IF;
+    END IF;
     NEW.picked_up_at := OLD.picked_up_at;
     NEW.delivered_at := now();
     RETURN NEW;

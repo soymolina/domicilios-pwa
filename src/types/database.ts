@@ -152,3 +152,23 @@ export interface DriverActivityRecord {
 }
 
 export type DriverActivityMap = Record<string, DriverActivityRecord>;
+
+export interface OrderStepAudit {
+  at: string;
+  actor_role: 'driver' | 'admin';
+  forced_by_admin: boolean;
+  driver_lat: number | null;
+  driver_lng: number | null;
+  distance_to_target_m: number | null;
+  gps_simulated: boolean;
+  gps_accuracy_m: number | null;
+}
+
+export interface OrderIntegrityRecord {
+  order_id: string;
+  pickup?: OrderStepAudit;
+  delivery?: OrderStepAudit;
+  updated_at: string;
+}
+
+export type OrderIntegrityMap = Record<string, OrderIntegrityRecord>;

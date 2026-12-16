@@ -11,13 +11,16 @@ import {
   Calendar,
   CheckCircle2,
   Download,
+  ShieldAlert,
+  ShieldCheck,
   TrendingUp,
   Wallet,
 } from 'lucide-react';
-import type { Order, Profile } from '@/types/database';
+import type { Order, OrderIntegrityMap, Profile } from '@/types/database';
 import {
   computeDailyFinances,
   getDrivers,
+  getOrderIntegrityMap,
   getOrders,
   subscribeRealtime,
 } from '@/lib/dataService';
@@ -27,6 +30,11 @@ import {
   getTodayColombiaDateKey,
   toColombiaDateKey,
 } from '@/lib/format';
+import {
+  analyzeOrderSuspicion,
+  formatDistanceMeters,
+  formatDurationShort,
+} from '@/lib/orderIntegrity';
 
 function escapeCsvCell(value: string | number): string {
   const str = String(value ?? '');
@@ -42,25 +50,30 @@ export default function AdminFinancesPage() {
   );
   const [drivers, setDrivers] = useState<Profile[]>([]);
   const [orders, setOrders] = useState<Order[]>([]);
+  const [orderIntegrityMap, setOrderIntegrityMap] =
+    useState<OrderIntegrityMap>({});
   const [exportedBanner, setExportedBanner] = useState<string | null>(null);
 
   const loadData = useCallback(async () => {
-    const [driversList, ordersList] = await Promise.all([
+    const [driversList, ordersList, integrityMap] = await Promise.all([
       getDrivers(),
       getOrders(),
+      getOrderIntegrityMap(),
     ]);
     setDrivers(driversList);
     setOrders(ordersList);
+    setOrderIntegrityMap(integrityMap);
   }, []);
 
   useEffect(() => {
     let active = true;
 
-    Promise.all([getDrivers(), getOrders()]).then(
-      ([driversList, ordersList]) => {
+    Promise.all([getDrivers(), getOrders(), getOrderIntegrityMap()]).then(
+      ([driversList, ordersList, integrityMap]) => {
         if (!active) return;
         setDrivers(driversList);
         setOrders(ordersList);
+        setOrderIntegrityMap(integrityMap);
       }
     );
 
@@ -498,14 +511,32 @@ export default function AdminFinancesPage() {
 
       {/* Bitácora Auditable de Pedidos Entregados en la Fecha */}
       <section className="bg-white border-2 border-slate-200 rounded-2xl p-4 sm:p-5 shadow-xs space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-base font-extrabold text-[#0F172A]">
-            Detalle de Domicilios Entregados ({deliveredOrdersOnDate.length})
-          </h2>
-          <span className="text-xs font-semibold text-slate-600">
-            Respaldo de auditoría para el cierre diario
-          </span>
-        </div>
+        {(() => {
+          const suspiciousCountOnDate = deliveredOrdersOnDate.filter(
+            (ord) =>
+              analyzeOrderSuspicion(ord, orderIntegrityMap[ord.id]).isSuspicious
+          ).length;
+
+          return (
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-base font-extrabold text-[#0F172A]">
+                  Detalle de Domicilios Entregados ({deliveredOrdersOnDate.length})
+                </h2>
+                {suspiciousCountOnDate > 0 && (
+                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-red-100 border border-red-300 text-[#991B1B] text-xs font-black">
+                    <ShieldAlert className="w-3.5 h-3.5" />
+                    {suspiciousCountOnDate}{' '}
+                    {suspiciousCountOnDate === 1 ? 'sospechosa' : 'sospechosas'}
+                  </span>
+                )}
+              </div>
+              <span className="text-xs font-semibold text-slate-600">
+                Respaldo de auditoría para el cierre diario
+              </span>
+            </div>
+          );
+        })()}
 
         {deliveredOrdersOnDate.length === 0 ? (
           <div className="rounded-xl bg-slate-50 border border-dashed border-slate-300 p-6 text-center text-xs sm:text-sm font-bold text-slate-600">
@@ -515,10 +546,19 @@ export default function AdminFinancesPage() {
           <div className="divide-y divide-slate-200">
             {deliveredOrdersOnDate.map((ord) => {
               const drv = ord.driver_id ? driversById.get(ord.driver_id) : null;
+              const audit = orderIntegrityMap[ord.id];
+              const suspicion = analyzeOrderSuspicion(ord, audit);
+
               return (
                 <div
                   key={ord.id}
-                  className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
+                  className={`py-3 px-2 -mx-2 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs ${
+                    suspicion.isSuspicious
+                      ? suspicion.severity === 'high'
+                        ? 'bg-red-50/80'
+                        : 'bg-amber-50/80'
+                      : ''
+                  }`}
                 >
                   <div className="space-y-0.5">
                     <div className="flex flex-wrap items-center gap-2">
@@ -534,10 +574,43 @@ export default function AdminFinancesPage() {
                           {drv.vehicle_plate ? `(${drv.vehicle_plate})` : ''}
                         </span>
                       )}
+
+                      {suspicion.isSuspicious ? (
+                        <span
+                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-black border ${
+                            suspicion.severity === 'high'
+                              ? 'bg-red-100 text-[#991B1B] border-red-300'
+                              : 'bg-amber-100 text-[#78350F] border-amber-400'
+                          }`}
+                        >
+                          <ShieldAlert className="w-3 h-3" />
+                          Sospechosa
+                        </span>
+                      ) : suspicion.forcedByAdmin ? (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-extrabold bg-slate-200 text-slate-800 border border-slate-300">
+                          Confirmado por central
+                        </span>
+                      ) : audit?.delivery &&
+                        !audit.delivery.gps_simulated &&
+                        audit.delivery.distance_to_target_m !== null ? (
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-extrabold bg-emerald-50 text-[#065F46] border border-emerald-300">
+                          <ShieldCheck className="w-3 h-3" />
+                          GPS OK ({formatDistanceMeters(audit.delivery.distance_to_target_m)}
+                          {suspicion.totalDurationSec !== null
+                            ? ` · ${formatDurationShort(suspicion.totalDurationSec)}`
+                            : ''}
+                          )
+                        </span>
+                      ) : null}
                     </div>
                     <p className="text-slate-700 font-medium">
                       {ord.pickup_address} &rarr; {ord.delivery_address}
                     </p>
+                    {suspicion.isSuspicious && (
+                      <p className="text-[11px] font-bold text-[#991B1B]">
+                        Motivo: {suspicion.reasons.join(' · ')}
+                      </p>
+                    )}
                   </div>
 
                   <div className="flex items-center gap-3 shrink-0">

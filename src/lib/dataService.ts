@@ -12,7 +12,10 @@ import type {
   DriverDisconnectReason,
   InactivityDisconnectConfig,
   Order,
+  OrderIntegrityMap,
+  OrderIntegrityRecord,
   OrderOffer,
+  OrderStepAudit,
   Profile,
 } from '@/types/database';
 import { getSupabaseClient, hasSupabaseEnv } from '@/lib/supabase';
@@ -24,6 +27,12 @@ import {
 } from '@/lib/demoSeed';
 import { DEFAULT_CITY_CENTER, rankNearestAvailableDrivers } from '@/lib/geo';
 import { toColombiaDateKey } from '@/lib/format';
+import {
+  evaluateDriverStepGate,
+  haversineDistanceMeters,
+  normalizeOrderIntegrityMap,
+  ORDER_INTEGRITY_SETTINGS_KEY,
+} from '@/lib/orderIntegrity';
 
 const DEMO_DB_STORAGE_KEY = 'domicentral_demo_db_v1';
 const DEMO_TAB_SESSION_KEY = 'domicentral_demo_tab_session_v1';
@@ -31,6 +40,7 @@ const DEMO_LAST_SESSION_KEY = 'domicentral_demo_last_session_v1';
 const ALERT_SOUND_STORAGE_KEY = 'nexa_alert_sound_config_v1';
 const INACTIVITY_CONFIG_STORAGE_KEY = 'nexa_inactivity_config_v1';
 const DRIVER_ACTIVITY_STORAGE_KEY = 'nexa_driver_activity_v1';
+const ORDER_INTEGRITY_STORAGE_KEY = 'domicentral_order_integrity_v1';
 const BROADCAST_CHANNEL_NAME = 'domicilios_realtime_v1';
 const OFFER_WINDOW_MS = 30_000;
 
@@ -732,11 +742,192 @@ export async function acceptOrder(
   };
 }
 
+export interface UpdateOrderStatusOptions {
+  driverLat?: number | null;
+  driverLng?: number | null;
+  gpsAccuracy?: number | null;
+  gpsSimulated?: boolean;
+  forceByAdmin?: boolean;
+}
+
+function readCachedOrderIntegrityMap(): OrderIntegrityMap {
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = window.localStorage.getItem(ORDER_INTEGRITY_STORAGE_KEY);
+    if (!raw) return {};
+    return normalizeOrderIntegrityMap(JSON.parse(raw));
+  } catch {
+    return {};
+  }
+}
+
+function writeCachedOrderIntegrityMap(map: OrderIntegrityMap): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(
+      ORDER_INTEGRITY_STORAGE_KEY,
+      JSON.stringify(map)
+    );
+  } catch {
+    // Ignorar errores de cuota
+  }
+}
+
 export async function updateOrderStatus(
   orderId: string,
-  status: 'picked_up' | 'delivered' | 'cancelled'
+  status: 'picked_up' | 'delivered' | 'cancelled',
+  options?: UpdateOrderStatusOptions
 ): Promise<Order> {
   const nowIso = new Date().toISOString();
+
+  if (status === 'picked_up' || status === 'delivered') {
+    if (isDemoMode()) {
+      const state = readDemoState();
+      const order = state.orders.find((o) => o.id === orderId);
+      if (!order) {
+        throw new Error('Pedido no encontrado.');
+      }
+
+      const driverLat =
+        typeof options?.driverLat === 'number' &&
+        Number.isFinite(options.driverLat)
+          ? options.driverLat
+          : null;
+      const driverLng =
+        typeof options?.driverLng === 'number' &&
+        Number.isFinite(options.driverLng)
+          ? options.driverLng
+          : null;
+      const gpsSimulated = Boolean(options?.gpsSimulated);
+      const forcedByAdmin = Boolean(options?.forceByAdmin);
+
+      let distanceToTargetM: number | null = null;
+      if (!forcedByAdmin) {
+        const gate = evaluateDriverStepGate(order, status, {
+          driverLat,
+          driverLng,
+          gpsSimulated,
+          nowMs: Date.now(),
+          allowSimulatedGps: true,
+        });
+        if (!gate.allowed) {
+          throw new Error(gate.message);
+        }
+        distanceToTargetM = gate.distanceMeters;
+      } else {
+        const targetLat =
+          status === 'picked_up' ? order.pickup_lat : order.delivery_lat;
+        const targetLng =
+          status === 'picked_up' ? order.pickup_lng : order.delivery_lng;
+        if (
+          driverLat !== null &&
+          driverLng !== null &&
+          typeof targetLat === 'number' &&
+          typeof targetLng === 'number'
+        ) {
+          distanceToTargetM = haversineDistanceMeters(
+            driverLat,
+            driverLng,
+            targetLat,
+            targetLng
+          );
+        }
+      }
+
+      const wasAccepted = order.status === 'accepted';
+      order.status = status;
+      if (status === 'picked_up') {
+        order.picked_up_at = order.picked_up_at || nowIso;
+      } else {
+        if (forcedByAdmin && wasAccepted && !order.picked_up_at) {
+          order.picked_up_at = nowIso;
+        }
+        order.delivered_at = nowIso;
+      }
+
+      writeDemoState(state, true);
+
+      const integrityMap = { ...readCachedOrderIntegrityMap() };
+      const prevRecord = integrityMap[orderId];
+      const auditEntry: OrderStepAudit = {
+        at: nowIso,
+        actor_role: forcedByAdmin ? 'admin' : 'driver',
+        forced_by_admin: forcedByAdmin,
+        driver_lat: forcedByAdmin ? null : driverLat,
+        driver_lng: forcedByAdmin ? null : driverLng,
+        distance_to_target_m: forcedByAdmin ? null : distanceToTargetM,
+        gps_simulated: forcedByAdmin ? false : gpsSimulated,
+        gps_accuracy_m:
+          !forcedByAdmin &&
+          typeof options?.gpsAccuracy === 'number' &&
+          Number.isFinite(options.gpsAccuracy)
+            ? Math.round(options.gpsAccuracy)
+            : null,
+      };
+      const nextRecord: OrderIntegrityRecord = {
+        order_id: orderId,
+        pickup:
+          status === 'picked_up'
+            ? auditEntry
+            : prevRecord?.pickup ??
+              (forcedByAdmin && wasAccepted ? auditEntry : undefined),
+        delivery: status === 'delivered' ? auditEntry : prevRecord?.delivery,
+        updated_at: nowIso,
+      };
+      integrityMap[orderId] = nextRecord;
+      writeCachedOrderIntegrityMap(integrityMap);
+      notifyRealtimeSubscribers();
+
+      return { ...order };
+    }
+
+    const supabase = getSupabaseClient();
+    if (!supabase) throw new Error('Cliente Supabase no disponible.');
+
+    const { data: sessionData } = await supabase.auth.getSession();
+    const accessToken = sessionData.session?.access_token;
+    if (!accessToken) {
+      throw new Error('Tu sesión expiró. Vuelve a iniciar sesión.');
+    }
+
+    const response = await fetch('/api/orders/status', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${accessToken}`,
+      },
+      body: JSON.stringify({
+        orderId,
+        status,
+        driverLat: options?.driverLat ?? null,
+        driverLng: options?.driverLng ?? null,
+        gpsAccuracy: options?.gpsAccuracy ?? null,
+        gpsSimulated: Boolean(options?.gpsSimulated),
+        forceByAdmin: Boolean(options?.forceByAdmin),
+      }),
+    });
+
+    const payload = (await response.json().catch(() => ({}))) as {
+      error?: string;
+      order?: Order;
+      audit?: OrderIntegrityRecord;
+    };
+
+    if (!response.ok || !payload.order) {
+      throw new Error(
+        payload.error || 'No se pudo actualizar el estado del pedido.'
+      );
+    }
+
+    if (payload.audit) {
+      const cached = { ...readCachedOrderIntegrityMap() };
+      cached[orderId] = payload.audit;
+      writeCachedOrderIntegrityMap(cached);
+    }
+
+    notifyRealtimeSubscribers();
+    return normalizeOrderRow(payload.order);
+  }
 
   if (isDemoMode()) {
     const state = readDemoState();
@@ -746,17 +937,11 @@ export async function updateOrderStatus(
     }
 
     order.status = status;
-    if (status === 'picked_up') {
-      order.picked_up_at = nowIso;
-    } else if (status === 'delivered') {
-      order.delivered_at = nowIso;
-    } else if (status === 'cancelled') {
-      state.offers.forEach((o) => {
-        if (o.order_id === orderId && o.status === 'offered') {
-          o.status = 'expired';
-        }
-      });
-    }
+    state.offers.forEach((o) => {
+      if (o.order_id === orderId && o.status === 'offered') {
+        o.status = 'expired';
+      }
+    });
 
     writeDemoState(state, true);
     return { ...order };
@@ -765,13 +950,9 @@ export async function updateOrderStatus(
   const supabase = getSupabaseClient();
   if (!supabase) throw new Error('Cliente Supabase no disponible.');
 
-  const patch: Record<string, unknown> = { status };
-  if (status === 'picked_up') patch.picked_up_at = nowIso;
-  if (status === 'delivered') patch.delivered_at = nowIso;
-
   const { data, error } = await supabase
     .from('orders')
-    .update(patch)
+    .update({ status })
     .eq('id', orderId)
     .select('*')
     .single();
@@ -780,13 +961,11 @@ export async function updateOrderStatus(
     throw new Error(error?.message || 'No se pudo actualizar el pedido.');
   }
 
-  if (status === 'cancelled') {
-    await supabase
-      .from('order_offers')
-      .update({ status: 'expired' })
-      .eq('order_id', orderId)
-      .eq('status', 'offered');
-  }
+  await supabase
+    .from('order_offers')
+    .update({ status: 'expired' })
+    .eq('order_id', orderId)
+    .eq('status', 'offered');
 
   notifyRealtimeSubscribers();
   return normalizeOrderRow(data as Order);
@@ -2053,6 +2232,38 @@ export async function getDriverActivityMap(): Promise<DriverActivityMap> {
     const row = data as { value?: unknown };
     const normalized = normalizeDriverActivityMap(row.value);
     writeCachedDriverActivityMap(normalized);
+    return normalized;
+  } catch {
+    return cached;
+  }
+}
+
+export async function getOrderIntegrityMap(): Promise<OrderIntegrityMap> {
+  const cached = readCachedOrderIntegrityMap();
+
+  if (isDemoMode()) {
+    return cached;
+  }
+
+  const supabase = getSupabaseClient();
+  if (!supabase) {
+    return cached;
+  }
+
+  try {
+    const { data, error } = await supabase
+      .from('app_settings')
+      .select('value')
+      .eq('key', ORDER_INTEGRITY_SETTINGS_KEY)
+      .maybeSingle();
+
+    if (error || !data) {
+      return cached;
+    }
+
+    const row = data as { value?: unknown };
+    const normalized = normalizeOrderIntegrityMap(row.value);
+    writeCachedOrderIntegrityMap(normalized);
     return normalized;
   } catch {
     return cached;
