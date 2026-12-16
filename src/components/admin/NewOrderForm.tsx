@@ -668,6 +668,22 @@ export function NewOrderForm({ drivers, onOrderCreated }: NewOrderFormProps) {
                 placeholder="Ej: Cra 13 # 14-20, Centro"
                 className="w-full px-3 py-2 rounded-xl border-2 border-slate-300 bg-white text-sm font-bold text-[#0F172A] placeholder:text-slate-400 focus:border-[#059669] focus:outline-none"
               />
+              {pickupMatchedLabel &&
+                pickupGeoStatus !== 'manual' &&
+                pickupGeoStatus !== 'searching' &&
+                pickupGeoStatus !== 'not_found' && (
+                  <p
+                    className={`mt-1 text-[10px] font-semibold truncate ${
+                      pickupGeoStatus === 'exact' ||
+                      pickupGeoStatus === 'intersection'
+                        ? 'text-[#065F46]'
+                        : 'text-[#92400E]'
+                    }`}
+                    title={pickupMatchedLabel}
+                  >
+                    Ubicado: {pickupMatchedLabel}
+                  </p>
+                )}
             </div>
 
             <div>
@@ -752,6 +768,22 @@ export function NewOrderForm({ drivers, onOrderCreated }: NewOrderFormProps) {
                 placeholder="Ej: Calle 16 # 9-34, Novalito"
                 className="w-full px-3 py-2 rounded-xl border-2 border-slate-300 bg-white text-sm font-bold text-[#0F172A] placeholder:text-slate-400 focus:border-[#059669] focus:outline-none"
               />
+              {deliveryMatchedLabel &&
+                deliveryGeoStatus !== 'manual' &&
+                deliveryGeoStatus !== 'searching' &&
+                deliveryGeoStatus !== 'not_found' && (
+                  <p
+                    className={`mt-1 text-[10px] font-semibold truncate ${
+                      deliveryGeoStatus === 'exact' ||
+                      deliveryGeoStatus === 'intersection'
+                        ? 'text-[#065F46]'
+                        : 'text-[#92400E]'
+                    }`}
+                    title={deliveryMatchedLabel}
+                  >
+                    Ubicado: {deliveryMatchedLabel}
+                  </p>
+                )}
             </div>
           </div>
 

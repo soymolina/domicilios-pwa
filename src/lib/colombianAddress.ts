@@ -126,13 +126,159 @@ function cleanExtraArea(raw?: string): string | null {
   return cleaned.length >= 3 ? cleaned : null;
 }
 
+export interface NamedAvenueAddress {
+  avenueAliases: string[];
+  avenueDisplayName: string;
+  crossKinds: StreetKind[];
+  crossNumber: string;
+  crossLetter: string;
+  crossBis: boolean;
+  houseNumber: number | null;
+  extraArea: string | null;
+}
+
 function normalizeAddressString(raw: string): string {
   return raw
     .trim()
     .replace(/\s+/g, ' ')
     .replace(/(?:n°|nº)\s*/gi, '#')
     .replace(/\b(?:nro\.?|no\.?|num\.?|n[uú]mero)\s+(?=\d)/gi, '#')
-    .replace(/#\s+/g, '#');
+    .replace(/#\s+/g, '#')
+    .replace(
+      /^(?:avenida|avda\.?|av\.?)\s+(?=(?:calle|cll|cl|carrera|cra|cr|kr|krr|diagonal|diag|dg|transversal|transv|tv|trv)\b)/i,
+      ''
+    );
+}
+
+const NAMED_VALLEDUPAR_AVENUES: Array<{
+  displayName: string;
+  patterns: RegExp;
+  osmNames: string[];
+  defaultCrossKinds: StreetKind[];
+}> = [
+  {
+    displayName: 'Avenida Circunvalar',
+    patterns: /(?:avenida|avda\.?|av\.?)?\s*circunvalar/i,
+    osmNames: ['Avenida Circunvalar', 'Carrera 23'],
+    defaultCrossKinds: ['Calle', 'Diagonal'],
+  },
+  {
+    displayName: 'Avenida Simón Bolívar',
+    patterns: /(?:avenida|avda\.?|av\.?)?\s*sim[oó]n\s+bol[ií]var/i,
+    osmNames: ['Avenida Simón Bolívar', 'Avenida Carrera 19', 'Carrera 19'],
+    defaultCrossKinds: ['Calle', 'Diagonal'],
+  },
+  {
+    displayName: 'Avenida Fundación',
+    patterns: /(?:avenida|avda\.?|av\.?)?\s*fundaci[oó]n/i,
+    osmNames: ['Avenida Calle 16', 'Calle 16'],
+    defaultCrossKinds: ['Carrera', 'Transversal'],
+  },
+  {
+    displayName: 'Avenida Los Militares',
+    patterns: /(?:avenida|avda\.?|av\.?)?\s*(?:de\s+)?los\s+militares/i,
+    osmNames: ['Avenida Carrera 31', 'Carrera 31', 'Crrera 31'],
+    defaultCrossKinds: ['Calle', 'Diagonal'],
+  },
+  {
+    displayName: 'Avenida Hurtado',
+    patterns: /(?:avenida|avda\.?|av\.?)?\s*hurtado/i,
+    osmNames: ['Avenida Carrera 9', 'Carrera 9'],
+    defaultCrossKinds: ['Calle', 'Diagonal'],
+  },
+  {
+    displayName: 'Avenida Pastrana',
+    patterns: /(?:avenida|avda\.?|av\.?)?\s*pastrana/i,
+    osmNames: ['Avenida Pastrana'],
+    defaultCrossKinds: ['Calle', 'Carrera'],
+  },
+  {
+    displayName: 'Avenida Salguero',
+    patterns: /(?:avenida|avda\.?|av\.?)?\s*salguero/i,
+    osmNames: ['Avenida Salguero'],
+    defaultCrossKinds: ['Calle', 'Carrera'],
+  },
+  {
+    displayName: 'Avenida Sierra Nevada',
+    patterns: /(?:avenida|avda\.?|av\.?)?\s*sierra\s+nevada/i,
+    osmNames: ['Avenida Sierra Nevada'],
+    defaultCrossKinds: ['Calle', 'Carrera'],
+  },
+  {
+    displayName: 'Avenida 450 Años',
+    patterns: /(?:avenida|avda\.?|av\.?)?\s*(?:de\s+los\s+)?450\s*a[nñ]os/i,
+    osmNames: ['Avenida 450 años'],
+    defaultCrossKinds: ['Carrera', 'Calle'],
+  },
+  {
+    displayName: 'Avenida Francisco El Hombre',
+    patterns: /(?:avenida|avda\.?|av\.?)?\s*francisco\s+el\s+hombre/i,
+    osmNames: ['Avenida Francisco El Hombre'],
+    defaultCrossKinds: ['Carrera', 'Calle'],
+  },
+  {
+    displayName: 'Avenida Adalberto Ovalle',
+    patterns: /(?:avenida|avda\.?|av\.?)?\s*adalberto\s+o['´’]?valle/i,
+    osmNames: ['Avenida Adalberto O´Valle'],
+    defaultCrossKinds: ['Calle', 'Carrera'],
+  },
+  {
+    displayName: 'Avenida El Edén',
+    patterns: /(?:avenida|avda\.?|av\.?)?\s*(?:el\s+)?ed[eé]n/i,
+    osmNames: ['Avenida El Edén'],
+    defaultCrossKinds: ['Carrera', 'Calle'],
+  },
+];
+
+export function parseNamedAvenueAddress(
+  raw: string
+): NamedAvenueAddress | null {
+  const normalized = normalizeAddressString(raw);
+  for (const av of NAMED_VALLEDUPAR_AVENUES) {
+    const startRe = new RegExp(
+      `^${av.patterns.source}(?:\\s*#|\\s+(?:con|y|x|e|&|\\/))\\s*(?:${KIND_GROUP}\\.?\\s+)?(\\d{1,3})(?:\\s*([a-z])(?![a-z]))?(?:\\s+(bis))?(?:\\s*[-–]\\s*(\\d{1,3}))?(?:[\\s,;]+(.+))?$`,
+      'i'
+    );
+    const m = normalized.match(startRe);
+    if (m) {
+      const explicitKind = m[1] ? normalizeStreetKind(m[1]) : null;
+      const crossNumber = normalizeNumberToken(m[2]);
+      if (!crossNumber) continue;
+      const houseRaw = m[5] ? Number(m[5]) : NaN;
+      return {
+        avenueAliases: av.osmNames,
+        avenueDisplayName: av.displayName,
+        crossKinds: explicitKind ? [explicitKind] : av.defaultCrossKinds,
+        crossNumber,
+        crossLetter: normalizeLetterToken(m[3]),
+        crossBis: Boolean(m[4]),
+        houseNumber: Number.isFinite(houseRaw) ? houseRaw : null,
+        extraArea: cleanExtraArea(m[6]),
+      };
+    }
+
+    const endRe = new RegExp(
+      `^${KIND_GROUP}\\.?\\s+(\\d{1,3})(?:\\s*([a-z])(?![a-z]))?(?:\\s+(bis))?\\s+(?:con|y|x|e|&|\\/)\\s+${av.patterns.source}(?:[\\s,;]+(.+))?$`,
+      'i'
+    );
+    const mEnd = normalized.match(endRe);
+    if (mEnd) {
+      const explicitKind = normalizeStreetKind(mEnd[1]);
+      const crossNumber = normalizeNumberToken(mEnd[2]);
+      if (!explicitKind || !crossNumber) continue;
+      return {
+        avenueAliases: av.osmNames,
+        avenueDisplayName: av.displayName,
+        crossKinds: [explicitKind],
+        crossNumber,
+        crossLetter: normalizeLetterToken(mEnd[3]),
+        crossBis: Boolean(mEnd[4]),
+        houseNumber: null,
+        extraArea: cleanExtraArea(mEnd[5]),
+      };
+    }
+  }
+  return null;
 }
 
 const KIND_GROUP =

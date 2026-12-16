@@ -3,8 +3,6 @@ import { createClient } from '@supabase/supabase-js';
 import { hasSupabaseEnv } from '@/lib/supabase';
 import { haversineDistanceKm } from '@/lib/geo';
 import {
-  buildFormattedColombianQuery,
-  buildOverpassStreetRegex,
   extractNeighborhoodHint,
   formatStreetComponent,
   isWithinValleduparBounds,
@@ -13,6 +11,10 @@ import {
   VALLEDUPAR_CENTER,
   type ParsedColombianAddress,
 } from '@/lib/colombianAddress';
+import {
+  geocodeValleduparLocal,
+  matchLocalValleduparPlace,
+} from '@/lib/valleduparGeocoder';
 
 export type ForwardGeocodePrecision =
   | 'exact'
@@ -23,7 +25,7 @@ export type ForwardGeocodePrecision =
 export type ForwardGeocodeSource =
   | 'here'
   | 'google'
-  | 'overpass'
+  | 'valledupar_grid'
   | 'nominatim'
   | 'photon';
 
@@ -209,191 +211,88 @@ async function geocodeWithGoogle(
   return null;
 }
 
-interface OverpassElement {
-  type: 'node' | 'way';
-  id: number;
-  lat?: number;
-  lon?: number;
-  tags?: { name?: string };
-  geometry?: Array<{ lat: number; lon: number }>;
+interface NominatimGeoRow {
+  lat?: string;
+  lon?: string;
+  name?: string;
+  display_name?: string;
+  class?: string;
+  type?: string;
+  addresstype?: string;
+  geojson?: {
+    type?: string;
+    coordinates?: unknown;
+  };
 }
 
-const OVERPASS_ENDPOINTS = [
-  { url: 'https://overpass-api.de/api/interpreter', timeoutMs: 4500 },
-  { url: 'https://overpass.kumi.systems/api/interpreter', timeoutMs: 4000 },
-];
+const GENERIC_PLACE_TYPES = new Set([
+  'city',
+  'municipality',
+  'county',
+  'state',
+  'country',
+  'administrative',
+  'region',
+]);
 
-async function runOverpassQuery(ql: string): Promise<OverpassElement[] | null> {
-  const body = new URLSearchParams({ data: ql }).toString();
-  for (const endpoint of OVERPASS_ENDPOINTS) {
-    try {
-      const res = await fetch(endpoint.url, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8',
-          'User-Agent': 'MensajeriaNexa/1.0 (Valledupar Dispatch)',
-          Accept: 'application/json',
-        },
-        body,
-        signal: AbortSignal.timeout(endpoint.timeoutMs),
-        cache: 'no-store',
-      });
-      if (!res.ok) continue;
-      const json = (await res.json()) as { elements?: OverpassElement[] };
-      if (Array.isArray(json.elements)) {
-        return json.elements;
-      }
-    } catch {
-      // Try mirror endpoint
-    }
-  }
-  return null;
-}
-
-function getStreetMidpoint(ways: OverpassElement[]): { lat: number; lng: number } | null {
-  const pts: Array<{ lat: number; lon: number }> = [];
-  for (const way of ways) {
-    for (const pt of way.geometry || []) {
-      if (isWithinValleduparBounds(pt.lat, pt.lon)) {
-        pts.push(pt);
-      }
-    }
-  }
-  if (pts.length === 0) return null;
-  const mid = pts[Math.floor(pts.length / 2)];
-  return { lat: roundCoord(mid.lat), lng: roundCoord(mid.lon) };
-}
-
-async function resolveOverpassIntersectionPair(
-  primaryRegexStr: string,
-  secondaryRegexStr: string,
-  matchedLabel: string,
-  precisionOnMatch: ForwardGeocodePrecision
-): Promise<{
-  match: ForwardGeocodeResponse | null;
-  primaryWaysCount: number;
-  primaryMidpoint: { lat: number; lng: number } | null;
-}> {
-  const bbox = `${VALLEDUPAR_BBOX.south},${VALLEDUPAR_BBOX.west},${VALLEDUPAR_BBOX.north},${VALLEDUPAR_BBOX.east}`;
-  const ql = `
-[out:json][timeout:6];
-(
-  way["highway"]["name"~"${primaryRegexStr}",i](${bbox});
-)->.w1;
-(
-  way["highway"]["name"~"${secondaryRegexStr}",i](${bbox});
-)->.w2;
-node(w.w1)(w.w2)->.inter;
-.inter out body;
-.w1 out geom;
-.w2 out geom;
-`.trim();
-
-  const elements = await runOverpassQuery(ql);
-  if (!elements) {
-    return { match: null, primaryWaysCount: 0, primaryMidpoint: null };
-  }
-
-  const rePrimary = new RegExp(primaryRegexStr, 'i');
-  const reSecondary = new RegExp(secondaryRegexStr, 'i');
-
-  const sharedNodes = elements.filter(
-    (el): el is OverpassElement & { lat: number; lon: number } =>
-      el.type === 'node' &&
-      typeof el.lat === 'number' &&
-      typeof el.lon === 'number' &&
-      isWithinValleduparBounds(el.lat, el.lon)
-  );
-
-  const w1Ways: OverpassElement[] = [];
-  const w2Ways: OverpassElement[] = [];
-  for (const el of elements) {
-    if (el.type !== 'way') continue;
-    const name = el.tags?.name || '';
-    if (rePrimary.test(name)) {
-      w1Ways.push(el);
-    }
-    if (reSecondary.test(name)) {
-      w2Ways.push(el);
-    }
-  }
-
-  const primaryMidpoint = getStreetMidpoint(w1Ways);
-
-  if (sharedNodes.length > 0) {
-    const anchor = sharedNodes[0];
-    const cluster = sharedNodes.filter(
-      (n) => haversineDistanceKm(anchor.lat, anchor.lon, n.lat, n.lon) <= 0.15
-    );
-    const avgLat =
-      cluster.reduce((sum, n) => sum + n.lat, 0) / cluster.length;
-    const avgLon =
-      cluster.reduce((sum, n) => sum + n.lon, 0) / cluster.length;
-
-    return {
-      match: {
-        found: true,
-        lat: roundCoord(avgLat),
-        lng: roundCoord(avgLon),
-        precision: precisionOnMatch,
-        source: 'overpass',
-        matchedLabel,
+async function fetchNominatimStreetCoords(
+  streetLabel: string
+): Promise<Array<{ lat: number; lng: number }>> {
+  try {
+    const viewbox = `${VALLEDUPAR_BBOX.west},${VALLEDUPAR_BBOX.north},${VALLEDUPAR_BBOX.east},${VALLEDUPAR_BBOX.south}`;
+    const url = `https://nominatim.openstreetmap.org/search?format=jsonv2&countrycodes=co&viewbox=${encodeURIComponent(
+      viewbox
+    )}&bounded=1&polygon_geojson=1&limit=30&accept-language=es&q=${encodeURIComponent(
+      `${streetLabel}, Valledupar, Cesar`
+    )}`;
+    const res = await fetch(url, {
+      headers: {
+        'User-Agent': 'MensajeriaNexa/1.0 (Valledupar Dispatch)',
+        Accept: 'application/json',
       },
-      primaryWaysCount: w1Ways.length,
-      primaryMidpoint,
-    };
-  }
+      signal: AbortSignal.timeout(4000),
+      cache: 'no-store',
+    });
+    if (!res.ok) return [];
+    const rows = (await res.json()) as NominatimGeoRow[];
+    const pts: Array<{ lat: number; lng: number }> = [];
 
-  if (w1Ways.length > 0 && w2Ways.length > 0) {
-    let minKm = Infinity;
-    let bestPt: { lat: number; lng: number } | null = null;
-
-    for (const w1 of w1Ways) {
-      for (const p1 of w1.geometry || []) {
-        if (!isWithinValleduparBounds(p1.lat, p1.lon)) continue;
-        for (const w2 of w2Ways) {
-          for (const p2 of w2.geometry || []) {
-            if (!isWithinValleduparBounds(p2.lat, p2.lon)) continue;
-            const dKm = haversineDistanceKm(p1.lat, p1.lon, p2.lat, p2.lon);
-            if (dKm < minKm) {
-              minKm = dKm;
-              bestPt = {
-                lat: (p1.lat + p2.lat) / 2,
-                lng: (p1.lon + p2.lon) / 2,
-              };
+    for (const row of rows) {
+      if (row.class !== 'highway') continue;
+      const g = row.geojson;
+      if (!g || !g.coordinates) continue;
+      if (g.type === 'LineString' && Array.isArray(g.coordinates)) {
+        for (const pair of g.coordinates) {
+          if (!Array.isArray(pair) || pair.length < 2) continue;
+          const lng = Number(pair[0]);
+          const lat = Number(pair[1]);
+          if (isWithinValleduparBounds(lat, lng)) {
+            pts.push({ lat, lng });
+          }
+        }
+      } else if (g.type === 'MultiLineString' && Array.isArray(g.coordinates)) {
+        for (const line of g.coordinates) {
+          if (!Array.isArray(line)) continue;
+          for (const pair of line) {
+            if (!Array.isArray(pair) || pair.length < 2) continue;
+            const lng = Number(pair[0]);
+            const lat = Number(pair[1]);
+            if (isWithinValleduparBounds(lat, lng)) {
+              pts.push({ lat, lng });
             }
           }
         }
       }
     }
-
-    if (bestPt && minKm <= 0.25) {
-      return {
-        match: {
-          found: true,
-          lat: roundCoord(bestPt.lat),
-          lng: roundCoord(bestPt.lng),
-          precision: precisionOnMatch,
-          source: 'overpass',
-          matchedLabel,
-        },
-        primaryWaysCount: w1Ways.length,
-        primaryMidpoint,
-      };
-    }
+    return pts;
+  } catch {
+    return [];
   }
-
-  return {
-    match: null,
-    primaryWaysCount: w1Ways.length,
-    primaryMidpoint,
-  };
 }
 
-async function geocodeWithOverpass(parsed: ParsedColombianAddress): Promise<{
-  match: ForwardGeocodeResponse | null;
-  fallbackStreetMidpoint: { lat: number; lng: number; label: string } | null;
-}> {
+async function resolveNominatimIntersection(
+  parsed: ParsedColombianAddress
+): Promise<ForwardGeocodeResponse | null> {
   const primaryLabel = formatStreetComponent(
     parsed.primaryKind,
     parsed.primaryNumber,
@@ -407,99 +306,41 @@ async function geocodeWithOverpass(parsed: ParsedColombianAddress): Promise<{
     parsed.secondaryBis
   );
 
-  const rePrimary = buildOverpassStreetRegex(
-    [parsed.primaryKind],
-    parsed.primaryNumber,
-    parsed.primaryLetter,
-    parsed.primaryBis
-  );
-  const reSecondary = buildOverpassStreetRegex(
-    parsed.secondaryKinds,
-    parsed.secondaryNumber,
-    parsed.secondaryLetter,
-    parsed.secondaryBis
-  );
+  const [p1List, p2List] = await Promise.all([
+    fetchNominatimStreetCoords(primaryLabel),
+    fetchNominatimStreetCoords(secondaryLabel),
+  ]);
 
-  const exactRes = await resolveOverpassIntersectionPair(
-    rePrimary,
-    reSecondary,
-    `${primaryLabel} con ${secondaryLabel}`,
-    'intersection'
-  );
-
-  if (exactRes.match) {
-    return { match: exactRes.match, fallbackStreetMidpoint: null };
+  if (p1List.length === 0 || p2List.length === 0) {
+    return null;
   }
 
-  let fallbackMid = exactRes.primaryMidpoint
-    ? { ...exactRes.primaryMidpoint, label: primaryLabel }
-    : null;
+  let bestDistKm = Infinity;
+  let bestPt: { lat: number; lng: number } | null = null;
 
-  // Si tenía letra en la vía principal (ej. Calle 7A) y no apareció en OSM, probar sin letra (Calle 7)
-  if (exactRes.primaryWaysCount === 0 && parsed.primaryLetter) {
-    const basePrimaryLabel = formatStreetComponent(
-      parsed.primaryKind,
-      parsed.primaryNumber,
-      '',
-      parsed.primaryBis
-    );
-    const rePrimaryNoLetter = buildOverpassStreetRegex(
-      [parsed.primaryKind],
-      parsed.primaryNumber,
-      '',
-      parsed.primaryBis
-    );
-    const relaxedRes = await resolveOverpassIntersectionPair(
-      rePrimaryNoLetter,
-      reSecondary,
-      `${basePrimaryLabel} con ${secondaryLabel} (aprox.)`,
-      'approximate'
-    );
-    if (relaxedRes.match) {
-      return { match: relaxedRes.match, fallbackStreetMidpoint: null };
-    }
-    if (!fallbackMid && relaxedRes.primaryMidpoint) {
-      fallbackMid = { ...relaxedRes.primaryMidpoint, label: basePrimaryLabel };
+  for (const a of p1List) {
+    for (const b of p2List) {
+      const d = haversineDistanceKm(a.lat, a.lng, b.lat, b.lng);
+      if (d < bestDistKm) {
+        bestDistKm = d;
+        bestPt = a;
+      }
     }
   }
 
-  // También si tenía letra en la vía secundaria (ej. Carrera 9A) y no hubo match, probar sin letra
-  if (parsed.secondaryLetter) {
-    const baseSecondaryLabel = formatStreetComponent(
-      parsed.secondaryKinds[0],
-      parsed.secondaryNumber,
-      '',
-      parsed.secondaryBis
-    );
-    const reSecondaryNoLetter = buildOverpassStreetRegex(
-      parsed.secondaryKinds,
-      parsed.secondaryNumber,
-      '',
-      parsed.secondaryBis
-    );
-    const relaxedSecRes = await resolveOverpassIntersectionPair(
-      rePrimary,
-      reSecondaryNoLetter,
-      `${primaryLabel} con ${baseSecondaryLabel} (aprox.)`,
-      'approximate'
-    );
-    if (relaxedSecRes.match) {
-      return { match: relaxedSecRes.match, fallbackStreetMidpoint: null };
-    }
+  if (!bestPt || bestDistKm > 0.2) {
+    return null;
   }
 
-  return { match: null, fallbackStreetMidpoint: fallbackMid };
+  return {
+    found: true,
+    lat: roundCoord(bestPt.lat),
+    lng: roundCoord(bestPt.lng),
+    precision: bestDistKm <= 0.03 ? 'intersection' : 'approximate',
+    source: 'nominatim',
+    matchedLabel: `${primaryLabel} con ${secondaryLabel}`,
+  };
 }
-
-const GENERIC_PLACE_TYPES = new Set([
-  'city',
-  'municipality',
-  'county',
-  'state',
-  'country',
-  'administrative',
-  'region',
-]);
 
 async function queryNominatim(
   searchText: string
@@ -520,14 +361,7 @@ async function queryNominatim(
       cache: 'no-store',
     });
     if (!res.ok) return null;
-    const rows = (await res.json()) as Array<{
-      lat?: string;
-      lon?: string;
-      display_name?: string;
-      class?: string;
-      type?: string;
-      addresstype?: string;
-    }>;
+    const rows = (await res.json()) as NominatimGeoRow[];
 
     for (const row of rows) {
       const lat = Number(row.lat);
@@ -546,7 +380,7 @@ async function queryNominatim(
         row.addresstype === 'amenity' ||
         row.addresstype === 'shop'
           ? 'exact'
-          : row.addresstype === 'road'
+          : row.addresstype === 'road' || row.class === 'highway'
           ? 'street'
           : 'approximate';
 
@@ -748,60 +582,95 @@ export async function GET(request: Request) {
     }
   }
 
-  // Tier 2: Cruce exacto colombiano vía Overpass (OpenStreetMap Valledupar)
-  let fallbackStreetMidpoint: { lat: number; lng: number; label: string } | null =
-    null;
-  if (parsed) {
-    const overpassRes = await geocodeWithOverpass(parsed);
-    if (overpassRes.match) {
-      writeCachedGeocode(normalizedKey, overpassRes.match);
-      return NextResponse.json(overpassRes.match);
-    }
-    fallbackStreetMidpoint = overpassRes.fallbackStreetMidpoint;
+  // Tier 2: Índice local instantáneo de calles, cruces y lugares de Valledupar
+  const localHit = geocodeValleduparLocal(rawQuery);
+  if (
+    localHit &&
+    (localHit.precision === 'exact' ||
+      localHit.precision === 'intersection' ||
+      (localHit.precision === 'approximate' &&
+        localHit.matchedLabel.includes(' con ')))
+  ) {
+    const payload: ForwardGeocodeResponse = {
+      found: true,
+      lat: localHit.lat,
+      lng: localHit.lng,
+      precision: localHit.precision,
+      source: 'valledupar_grid',
+      matchedLabel: localHit.matchedLabel,
+    };
+    writeCachedGeocode(normalizedKey, payload);
+    return NextResponse.json(payload);
   }
 
-  // Tier 3: Nominatim + Photon acotados a Valledupar
+  // Tier 3: Intersección de geometrías reales vía Nominatim si es calle periférica nueva
   if (parsed) {
-    const variants = buildFormattedColombianQuery(parsed);
-    for (const candidate of variants.slice(0, 2)) {
-      const hit = await queryNominatimAndPhoton(`${candidate}, Valledupar, Cesar`);
-      if (hit) {
-        writeCachedGeocode(normalizedKey, hit);
-        return NextResponse.json(hit);
+    const nomInter = await resolveNominatimIntersection(parsed);
+    if (nomInter) {
+      writeCachedGeocode(normalizedKey, nomInter);
+      return NextResponse.json(nomInter);
+    }
+  }
+
+  // Tier 4: Lugares/barrios locales + Nominatim/Photon acotados a Valledupar
+  const rawHit = await queryNominatimAndPhoton(`${rawQuery}, Valledupar, Cesar`);
+  if (rawHit) {
+    // Si la dirección tenía cruce (#), no marcar un match genérico de vía como "exact"
+    const safePrecision: ForwardGeocodePrecision =
+      parsed && (rawHit.precision === 'exact' || rawHit.precision === 'intersection')
+        ? 'street'
+        : rawHit.precision || 'approximate';
+
+    const payload: ForwardGeocodeResponse = {
+      ...rawHit,
+      precision: safePrecision,
+    };
+    writeCachedGeocode(normalizedKey, payload);
+    return NextResponse.json(payload);
+  }
+
+  const areaHint = parsed?.extraArea || extractNeighborhoodHint(rawQuery);
+  if (areaHint) {
+    const localPlace = matchLocalValleduparPlace(areaHint);
+    if (localPlace) {
+      const approxLocal: ForwardGeocodeResponse = {
+        found: true,
+        lat: localPlace.lat,
+        lng: localPlace.lng,
+        precision: 'approximate',
+        source: 'valledupar_grid',
+        matchedLabel: localPlace.name,
+      };
+      writeCachedGeocode(normalizedKey, approxLocal);
+      return NextResponse.json(approxLocal);
+    }
+
+    if (areaHint.toLowerCase() !== rawQuery.toLowerCase()) {
+      const hintHit = await queryNominatimAndPhoton(
+        `${areaHint}, Valledupar, Cesar`
+      );
+      if (hintHit) {
+        const approx: ForwardGeocodeResponse = {
+          ...hintHit,
+          precision: 'approximate',
+        };
+        writeCachedGeocode(normalizedKey, approx);
+        return NextResponse.json(approx);
       }
     }
   }
 
-  const rawHit = await queryNominatimAndPhoton(`${rawQuery}, Valledupar, Cesar`);
-  if (rawHit) {
-    writeCachedGeocode(normalizedKey, rawHit);
-    return NextResponse.json(rawHit);
-  }
-
-  const areaHint = parsed?.extraArea || extractNeighborhoodHint(rawQuery);
-  if (areaHint && areaHint.toLowerCase() !== rawQuery.toLowerCase()) {
-    const hintHit = await queryNominatimAndPhoton(`${areaHint}, Valledupar, Cesar`);
-    if (hintHit) {
-      const approx: ForwardGeocodeResponse = {
-        ...hintHit,
-        precision: 'approximate',
-      };
-      writeCachedGeocode(normalizedKey, approx);
-      return NextResponse.json(approx);
-    }
-  }
-
-  if (fallbackStreetMidpoint) {
-    const streetOnly: ForwardGeocodeResponse = {
+  if (localHit) {
+    const payload: ForwardGeocodeResponse = {
       found: true,
-      lat: fallbackStreetMidpoint.lat,
-      lng: fallbackStreetMidpoint.lng,
-      precision: 'street',
-      source: 'overpass',
-      matchedLabel: fallbackStreetMidpoint.label,
+      lat: localHit.lat,
+      lng: localHit.lng,
+      precision: localHit.precision,
+      source: 'valledupar_grid',
+      matchedLabel: localHit.matchedLabel,
     };
-    writeCachedGeocode(normalizedKey, streetOnly);
-    return NextResponse.json(streetOnly);
+    writeCachedGeocode(normalizedKey, payload);
+    return NextResponse.json(payload);
   }
 
   return NextResponse.json({ found: false } satisfies ForwardGeocodeResponse);
