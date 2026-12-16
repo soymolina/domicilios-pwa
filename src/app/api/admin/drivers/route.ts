@@ -387,3 +387,191 @@ export async function PATCH(request: Request) {
     );
   }
 }
+
+export async function DELETE(request: Request) {
+  try {
+    const verified = await verifyAdminRequest(request);
+    if (!verified.ok) {
+      return verified.errorResponse;
+    }
+
+    const { adminClient, callerId } = verified;
+    const url = new URL(request.url);
+    const queryUserId = url.searchParams.get('userId')?.trim() || '';
+    const queryRole = url.searchParams.get('role');
+
+    const body = (await request.json().catch(() => ({}))) as {
+      userId?: string;
+      role?: 'admin' | 'driver';
+    };
+
+    const userId =
+      (typeof body.userId === 'string' ? body.userId.trim() : '') ||
+      queryUserId;
+    const requestedRole =
+      body.role === 'admin' || body.role === 'driver'
+        ? body.role
+        : queryRole === 'admin' || queryRole === 'driver'
+          ? queryRole
+          : undefined;
+
+    if (!userId) {
+      return NextResponse.json(
+        { error: 'Falta identificar el usuario a eliminar.' },
+        { status: 400 }
+      );
+    }
+
+    if (userId === callerId) {
+      return NextResponse.json(
+        {
+          error:
+            'No puedes eliminar tu propia cuenta mientras tienes sesión iniciada.',
+        },
+        { status: 400 }
+      );
+    }
+
+    const { data: targetProfile, error: targetErr } = await adminClient
+      .from('profiles')
+      .select('id, full_name, role, is_active')
+      .eq('id', userId)
+      .maybeSingle();
+
+    if (targetErr || !targetProfile) {
+      return NextResponse.json(
+        { error: 'Usuario no encontrado.' },
+        { status: 404 }
+      );
+    }
+
+    if (requestedRole && targetProfile.role !== requestedRole) {
+      return NextResponse.json(
+        { error: 'El rol del usuario no coincide con la solicitud.' },
+        { status: 400 }
+      );
+    }
+
+    if (targetProfile.role === 'admin') {
+      const { count: remainingActiveAdmins, error: countErr } =
+        await adminClient
+          .from('profiles')
+          .select('id', { count: 'exact', head: true })
+          .eq('role', 'admin')
+          .eq('is_active', true)
+          .neq('id', userId);
+
+      if (countErr) {
+        return NextResponse.json(
+          { error: 'No se pudo verificar el resto de administradores.' },
+          { status: 500 }
+        );
+      }
+
+      if ((remainingActiveAdmins ?? 0) < 1) {
+        return NextResponse.json(
+          { error: 'Debe quedar al menos un administrador activo en la central.' },
+          { status: 400 }
+        );
+      }
+    } else if (targetProfile.role === 'driver') {
+      const { data: activeOrder } = await adminClient
+        .from('orders')
+        .select('id, order_code')
+        .eq('driver_id', userId)
+        .in('status', ['accepted', 'picked_up'])
+        .limit(1)
+        .maybeSingle();
+
+      if (activeOrder) {
+        const orderCode =
+          typeof (activeOrder as { order_code?: string }).order_code === 'string'
+            ? (activeOrder as { order_code: string }).order_code
+            : 'activo';
+        return NextResponse.json(
+          {
+            error: `Este repartidor tiene el pedido ${orderCode} en curso. Primero libéralo, reasígnalo o finalízalo antes de eliminarlo.`,
+          },
+          { status: 409 }
+        );
+      }
+    }
+
+    const { error: authDeleteErr } = await adminClient.auth.admin.deleteUser(
+      userId
+    );
+    if (
+      authDeleteErr &&
+      !/not\s+found/i.test(authDeleteErr.message || '')
+    ) {
+      return NextResponse.json(
+        {
+          error:
+            authDeleteErr.message ||
+            'No fue posible eliminar la cuenta de acceso del usuario.',
+        },
+        { status: 500 }
+      );
+    }
+
+    const { error: profileDeleteErr } = await adminClient
+      .from('profiles')
+      .delete()
+      .eq('id', userId);
+
+    if (profileDeleteErr) {
+      return NextResponse.json(
+        {
+          error:
+            profileDeleteErr.message ||
+            'No fue posible eliminar el perfil del usuario.',
+        },
+        { status: 500 }
+      );
+    }
+
+    if (targetProfile.role === 'driver') {
+      try {
+        const { data: activitySetting } = await adminClient
+          .from('app_settings')
+          .select('value')
+          .eq('key', 'driver_activity_state')
+          .maybeSingle();
+
+        const rawVal = (activitySetting as { value?: unknown } | null)?.value;
+        if (rawVal && typeof rawVal === 'object' && !Array.isArray(rawVal)) {
+          const mapCopy = { ...(rawVal as Record<string, unknown>) };
+          if (userId in mapCopy) {
+            delete mapCopy[userId];
+            await adminClient.from('app_settings').upsert(
+              {
+                key: 'driver_activity_state',
+                value: mapCopy,
+                updated_at: new Date().toISOString(),
+              },
+              { onConflict: 'key' }
+            );
+          }
+        }
+      } catch {
+        // Limpieza no bloqueante de actividad
+      }
+    }
+
+    return NextResponse.json({
+      ok: true,
+      deletedId: userId,
+      role: targetProfile.role,
+    });
+  } catch (err) {
+    return NextResponse.json(
+      {
+        error:
+          err instanceof Error
+            ? err.message
+            : 'Error inesperado al eliminar el usuario.',
+      },
+      { status: 500 }
+    );
+  }
+}

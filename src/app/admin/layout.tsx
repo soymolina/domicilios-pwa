@@ -387,6 +387,7 @@ export default function AdminLayout({
 
       <AdminsManagerModal
         open={showAdminsModal}
+        currentAdminId={profile.id}
         onClose={() => setShowAdminsModal(false)}
       />
       <SoundSettingsModal

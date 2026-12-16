@@ -1292,6 +1292,106 @@ export async function updateProfileName(
   return normalizeProfileRow(data as Profile);
 }
 
+export async function deleteUserAccount(
+  userId: string,
+  role: 'admin' | 'driver'
+): Promise<void> {
+  const targetId = userId.trim();
+  if (!targetId) {
+    throw new Error('Falta identificar el usuario a eliminar.');
+  }
+
+  if (isDemoMode()) {
+    const activeDemoId = getDemoSessionProfileId();
+    if (activeDemoId && targetId === activeDemoId) {
+      throw new Error(
+        'No puedes eliminar tu propia cuenta mientras tienes sesión iniciada.'
+      );
+    }
+
+    const state = readDemoState();
+    const target = state.profiles.find((p) => p.id === targetId);
+    if (!target || target.role !== role) {
+      throw new Error('Usuario no encontrado.');
+    }
+
+    if (role === 'admin') {
+      const remainingActiveAdmins = state.profiles.filter(
+        (p) => p.role === 'admin' && p.is_active && p.id !== targetId
+      );
+      if (remainingActiveAdmins.length < 1) {
+        throw new Error(
+          'Debe quedar al menos un administrador activo en la central.'
+        );
+      }
+    } else {
+      const activeOrder = state.orders.find(
+        (o) =>
+          o.driver_id === targetId &&
+          (o.status === 'accepted' || o.status === 'picked_up')
+      );
+      if (activeOrder) {
+        throw new Error(
+          `Este repartidor tiene el pedido ${activeOrder.order_code} en curso. Primero libéralo, reasígnalo o finalízalo antes de eliminarlo.`
+        );
+      }
+
+      state.offers = state.offers.filter((off) => off.driver_id !== targetId);
+      state.orders = state.orders.map((ord) =>
+        ord.driver_id === targetId ? { ...ord, driver_id: null } : ord
+      );
+
+      const actMap = { ...readCachedDriverActivityMap() };
+      if (targetId in actMap) {
+        delete actMap[targetId];
+        writeCachedDriverActivityMap(actMap);
+      }
+    }
+
+    state.profiles = state.profiles.filter((p) => p.id !== targetId);
+    writeDemoState(state, true);
+    notifyRealtimeSubscribers();
+    return;
+  }
+
+  const supabase = getSupabaseClient();
+  if (!supabase) throw new Error('Cliente Supabase no disponible.');
+
+  const { data: sessionData } = await supabase.auth.getSession();
+  const accessToken = sessionData.session?.access_token;
+  if (!accessToken) {
+    throw new Error('Tu sesión expiró. Vuelve a iniciar sesión.');
+  }
+
+  const response = await fetch('/api/admin/drivers', {
+    method: 'DELETE',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${accessToken}`,
+    },
+    body: JSON.stringify({ userId: targetId, role }),
+  });
+
+  const payload = (await response.json().catch(() => ({}))) as {
+    ok?: boolean;
+    error?: string;
+  };
+
+  if (!response.ok) {
+    throw new Error(payload.error || 'No fue posible eliminar la cuenta.');
+  }
+
+  if (role === 'driver') {
+    const actMap = { ...readCachedDriverActivityMap() };
+    if (targetId in actMap) {
+      delete actMap[targetId];
+      writeCachedDriverActivityMap(actMap);
+    }
+  }
+
+  notifyRealtimeSubscribers();
+}
+
 export async function changeMyPassword(newPassword: string): Promise<void> {
   if (newPassword.length < 6) {
     throw new Error('La nueva contraseña debe tener al menos 6 caracteres.');

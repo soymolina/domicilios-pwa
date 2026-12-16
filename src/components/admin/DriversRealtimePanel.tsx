@@ -22,6 +22,7 @@ import {
   PowerOff,
   ShieldCheck,
   Smartphone,
+  Trash2,
   UserPlus,
   X,
 } from 'lucide-react';
@@ -36,6 +37,7 @@ import {
   computeDriverIdleMs,
   createDriver,
   DEFAULT_INACTIVITY_CONFIG,
+  deleteUserAccount,
   isDemoMode,
   setDriverAccountActive,
   suspendAllDrivers,
@@ -145,6 +147,8 @@ export function DriversRealtimePanel({
   const [savingNameId, setSavingNameId] = useState<string | null>(null);
 
   const [togglingActiveId, setTogglingActiveId] = useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
   const [disconnectingId, setDisconnectingId] = useState<string | null>(null);
   const [togglingAutoInactivity, setTogglingAutoInactivity] =
     useState<boolean>(false);
@@ -383,6 +387,40 @@ export function DriversRealtimePanel({
       );
     } finally {
       setTogglingActiveId(null);
+    }
+  };
+
+  const handleRequestDeleteDriver = (
+    driver: Profile,
+    currentOrder?: Order
+  ) => {
+    setErrorMsg(null);
+    if (currentOrder) {
+      setConfirmDeleteId(null);
+      setErrorMsg(
+        `No puedes eliminar a ${driver.full_name} porque tiene el pedido ${currentOrder.order_code} en curso. Primero libéralo o reasígnalo.`
+      );
+      return;
+    }
+    setConfirmDeleteId((prev) => (prev === driver.id ? null : driver.id));
+  };
+
+  const handleConfirmDeleteDriver = async (driver: Profile) => {
+    setErrorMsg(null);
+    setDeletingId(driver.id);
+    try {
+      await deleteUserAccount(driver.id, 'driver');
+      setConfirmDeleteId(null);
+      showToast(`Repartidor ${driver.full_name} eliminado definitivamente.`);
+      onChanged?.();
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error
+          ? err.message
+          : 'No fue posible eliminar el repartidor.'
+      );
+    } finally {
+      setDeletingId(null);
     }
   };
 
@@ -1135,6 +1173,19 @@ export function DriversRealtimePanel({
                         : 'Suspender'}
                     </button>
                   )}
+
+                  <button
+                    type="button"
+                    disabled={deletingId === driver.id}
+                    onClick={() =>
+                      handleRequestDeleteDriver(driver, currentOrder)
+                    }
+                    className="inline-flex items-center justify-center p-1.5 rounded-xl bg-red-50 hover:bg-red-100 border border-red-300 text-[#991B1B] cursor-pointer disabled:opacity-50 transition-colors"
+                    title="Eliminar repartidor"
+                    aria-label={`Eliminar repartidor ${driver.full_name}`}
+                  >
+                    <Trash2 className="w-3.5 h-3.5 text-[#DC2626]" />
+                  </button>
                 </div>
               </div>
 
@@ -1186,6 +1237,36 @@ export function DriversRealtimePanel({
                     )}
                 </div>
               </div>
+
+              {confirmDeleteId === driver.id && (
+                <div className="rounded-xl border-2 border-red-300 bg-red-50 px-3 py-2.5 flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-xs font-bold text-[#991B1B]">
+                    ¿Eliminar definitivamente a{' '}
+                    <strong>{driver.full_name}</strong>? Perderá acceso a la app
+                    (el historial de domicilios se conserva).
+                  </p>
+                  <div className="flex items-center gap-1.5 shrink-0 ml-auto">
+                    <button
+                      type="button"
+                      disabled={deletingId === driver.id}
+                      onClick={() => setConfirmDeleteId(null)}
+                      className="px-2.5 py-1 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-xs font-bold text-slate-700 cursor-pointer disabled:opacity-50"
+                    >
+                      Cancelar
+                    </button>
+                    <button
+                      type="button"
+                      disabled={deletingId === driver.id}
+                      onClick={() => void handleConfirmDeleteDriver(driver)}
+                      className="px-2.5 py-1 rounded-lg bg-[#DC2626] hover:bg-[#B91C1C] text-white text-xs font-extrabold cursor-pointer disabled:opacity-50"
+                    >
+                      {deletingId === driver.id
+                        ? 'Eliminando...'
+                        : 'Sí, eliminar'}
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           );
         })}
