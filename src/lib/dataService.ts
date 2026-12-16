@@ -26,7 +26,7 @@ const DEMO_TAB_SESSION_KEY = 'domicentral_demo_tab_session_v1';
 const DEMO_LAST_SESSION_KEY = 'domicentral_demo_last_session_v1';
 const ALERT_SOUND_STORAGE_KEY = 'nexa_alert_sound_config_v1';
 const BROADCAST_CHANNEL_NAME = 'domicilios_realtime_v1';
-const OFFER_WINDOW_MS = 25_000;
+const OFFER_WINDOW_MS = 30_000;
 
 const VALID_ALERT_PRESETS = new Set<AlertSoundPreset>([
   'classic_bell',

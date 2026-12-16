@@ -3,7 +3,7 @@ import { createServerSupabaseClient, hasSupabaseEnv } from '@/lib/supabase';
 import { rankNearestAvailableDrivers } from '@/lib/geo';
 import type { DispatchAlert, Order, OrderOffer, Profile } from '@/types/database';
 
-const OFFER_DURATION_MS = 25_000;
+const OFFER_DURATION_MS = 30_000;
 
 interface DispatchRequestBody {
   action?: 'dispatch_order' | 'tick' | 'reject';
@@ -16,7 +16,7 @@ export async function GET() {
   return NextResponse.json({
     ok: true,
     mode: hasSupabaseEnv ? 'supabase' : 'demo',
-    offerWindowSeconds: 25,
+    offerWindowSeconds: 30,
   });
 }
 

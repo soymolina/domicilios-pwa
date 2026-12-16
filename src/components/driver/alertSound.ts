@@ -229,6 +229,15 @@ async function playSynthesizedPreset(
 
 function triggerAlertVibration(): void {
   if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+    const navWithActivation = navigator as Navigator & {
+      userActivation?: { hasBeenActive?: boolean };
+    };
+    if (
+      navWithActivation.userActivation &&
+      !navWithActivation.userActivation.hasBeenActive
+    ) {
+      return;
+    }
     try {
       navigator.vibrate([180, 90, 220]);
     } catch {

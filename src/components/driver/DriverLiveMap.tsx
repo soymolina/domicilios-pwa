@@ -2,9 +2,9 @@
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  LngLatBounds,
   Map as MapLibreMap,
   Marker,
-  NavigationControl,
   Popup,
   type GeoJSONSource,
 } from 'maplibre-gl';
@@ -12,9 +12,9 @@ import 'maplibre-gl/dist/maplibre-gl.css';
 import {
   Flame,
   LocateFixed,
-  Maximize2,
-  Minimize2,
+  Minus,
   Moon,
+  Plus,
   Sun,
 } from 'lucide-react';
 import type { Order, Profile } from '@/types/database';
@@ -38,16 +38,42 @@ const DRIVER_ROUTE_LAYER_ID = 'nexa-driver-route-layer';
 interface DriverLiveMapProps {
   driver: Profile;
   livePosition: LivePosition | null;
-  activeOrder: Order | null;
+  focusOrder: Order | null;
   pendingOrders: Order[];
   allOrders: Order[];
+  bottomPaddingPx?: number;
+  controlsBottomPx?: number;
+  hideControls?: boolean;
+}
+
+function createSvgIcon(
+  paths: string[],
+  size = 16,
+  strokeWidth = 2.2
+): SVGSVGElement {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('width', String(size));
+  svg.setAttribute('height', String(size));
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('fill', 'none');
+  svg.setAttribute('stroke', 'currentColor');
+  svg.setAttribute('stroke-width', String(strokeWidth));
+  svg.setAttribute('stroke-linecap', 'round');
+  svg.setAttribute('stroke-linejoin', 'round');
+
+  for (const d of paths) {
+    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    path.setAttribute('d', d);
+    svg.appendChild(path);
+  }
+  return svg;
 }
 
 function createSelfGpsElement(isSimulated: boolean): HTMLDivElement {
   const wrapper = document.createElement('div');
   wrapper.style.position = 'relative';
-  wrapper.style.width = '28px';
-  wrapper.style.height = '28px';
+  wrapper.style.width = '38px';
+  wrapper.style.height = '38px';
   wrapper.style.display = 'flex';
   wrapper.style.alignItems = 'center';
   wrapper.style.justifyContent = 'center';
@@ -58,51 +84,88 @@ function createSelfGpsElement(isSimulated: boolean): HTMLDivElement {
   const pulse = document.createElement('div');
   pulse.className = 'nexa-gps-pulse';
   pulse.style.position = 'absolute';
-  pulse.style.width = '26px';
-  pulse.style.height = '26px';
+  pulse.style.width = '36px';
+  pulse.style.height = '36px';
   pulse.style.borderRadius = '9999px';
   pulse.style.background = isSimulated
-    ? 'rgba(217, 119, 6, 0.45)'
-    : 'rgba(14, 165, 233, 0.45)';
+    ? 'rgba(217, 119, 6, 0.35)'
+    : 'rgba(5, 150, 105, 0.35)';
 
   const core = document.createElement('div');
   core.style.position = 'relative';
-  core.style.width = '16px';
-  core.style.height = '16px';
+  core.style.width = '28px';
+  core.style.height = '28px';
   core.style.borderRadius = '9999px';
-  core.style.background = isSimulated ? '#D97706' : '#0284C7';
+  core.style.background = isSimulated ? '#D97706' : '#059669';
   core.style.border = '3px solid #FFFFFF';
-  core.style.boxShadow = '0 2px 8px rgba(15, 23, 42, 0.45)';
+  core.style.color = '#FFFFFF';
+  core.style.display = 'flex';
+  core.style.alignItems = 'center';
+  core.style.justifyContent = 'center';
+  core.style.boxShadow = '0 4px 12px rgba(15, 23, 42, 0.45)';
+  core.appendChild(createSvgIcon(['M3 11l19-9-9 19-2-8-8-2z'], 14, 2.4));
 
   wrapper.appendChild(pulse);
   wrapper.appendChild(core);
   return wrapper;
 }
 
-function createOrderPinElement(
-  label: string,
-  bgHex: string,
-  isPill = false
-): HTMLDivElement {
+function createOrderPinElement(kind: 'pickup' | 'delivery'): HTMLDivElement {
   const el = document.createElement('div');
-  if (isPill) {
-    el.style.padding = '3px 7px';
-    el.style.borderRadius = '9999px';
-    el.style.fontSize = '11px';
-  } else {
-    el.style.width = '30px';
-    el.style.height = '30px';
-    el.style.borderRadius = '9999px';
-    el.style.fontSize = '13px';
-  }
-  el.style.background = bgHex;
-  el.style.border = '2.5px solid #FFFFFF';
+  el.style.width = '36px';
+  el.style.height = '36px';
+  el.style.borderRadius = '9999px';
+  el.style.background = kind === 'pickup' ? '#0F172A' : '#059669';
+  el.style.border = '3px solid #FFFFFF';
   el.style.color = '#FFFFFF';
-  el.style.fontWeight = '900';
   el.style.display = 'flex';
   el.style.alignItems = 'center';
   el.style.justifyContent = 'center';
-  el.style.boxShadow = '0 3px 8px rgba(15, 23, 42, 0.38)';
+  el.style.boxShadow = '0 4px 12px rgba(15, 23, 42, 0.42)';
+  el.style.cursor = 'pointer';
+
+  if (kind === 'pickup') {
+    el.appendChild(
+      createSvgIcon(
+        [
+          'M3 9l1-5h16l1 5',
+          'M5 21V12',
+          'M19 21V12',
+          'M3 9a2 2 0 0 0 4 0',
+          'M7 9a2 2 0 0 0 4 0',
+          'M11 9a2 2 0 0 0 4 0',
+          'M15 9a2 2 0 0 0 4 0',
+          'M3 21h18',
+        ],
+        16,
+        2.1
+      )
+    );
+  } else {
+    el.appendChild(
+      createSvgIcon(
+        [
+          'M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z',
+          'M12 10a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5Z',
+        ],
+        16,
+        2.2
+      )
+    );
+  }
+  return el;
+}
+
+function createPendingFeePill(label: string): HTMLDivElement {
+  const el = document.createElement('div');
+  el.style.padding = '4px 9px';
+  el.style.borderRadius = '9999px';
+  el.style.fontSize = '11px';
+  el.style.background = '#0F172A';
+  el.style.border = '2px solid #FFFFFF';
+  el.style.color = '#FFFFFF';
+  el.style.fontWeight = '900';
+  el.style.boxShadow = '0 3px 10px rgba(15, 23, 42, 0.35)';
   el.style.cursor = 'pointer';
   el.textContent = label;
   return el;
@@ -110,47 +173,61 @@ function createOrderPinElement(
 
 function syncDriverRouteLayer(
   map: MapLibreMap,
-  activeOrder: Order | null,
+  focusOrder: Order | null,
+  driverPos: { lat: number; lng: number } | null,
   isNight: boolean,
   forceStyleReady = false
 ): void {
   if (!forceStyleReady && !map.isStyleLoaded()) return;
 
-  const hasCoords =
-    activeOrder &&
-    typeof activeOrder.pickup_lat === 'number' &&
-    Number.isFinite(activeOrder.pickup_lat) &&
-    typeof activeOrder.pickup_lng === 'number' &&
-    Number.isFinite(activeOrder.pickup_lng) &&
-    typeof activeOrder.delivery_lat === 'number' &&
-    Number.isFinite(activeOrder.delivery_lat) &&
-    typeof activeOrder.delivery_lng === 'number' &&
-    Number.isFinite(activeOrder.delivery_lng);
+  const hasPickup =
+    focusOrder &&
+    typeof focusOrder.pickup_lat === 'number' &&
+    Number.isFinite(focusOrder.pickup_lat) &&
+    typeof focusOrder.pickup_lng === 'number' &&
+    Number.isFinite(focusOrder.pickup_lng);
+  const hasDelivery =
+    focusOrder &&
+    typeof focusOrder.delivery_lat === 'number' &&
+    Number.isFinite(focusOrder.delivery_lat) &&
+    typeof focusOrder.delivery_lng === 'number' &&
+    Number.isFinite(focusOrder.delivery_lng);
 
-  const lineColor = isNight ? '#34D399' : '#059669';
+  const coordinates: [number, number][] = [];
+  if (hasPickup && hasDelivery && focusOrder) {
+    if (
+      driverPos &&
+      Number.isFinite(driverPos.lat) &&
+      Number.isFinite(driverPos.lng)
+    ) {
+      coordinates.push([driverPos.lng, driverPos.lat]);
+    }
+    coordinates.push([
+      focusOrder.pickup_lng as number,
+      focusOrder.pickup_lat as number,
+    ]);
+    coordinates.push([
+      focusOrder.delivery_lng as number,
+      focusOrder.delivery_lat as number,
+    ]);
+  }
+
+  const lineColor = isNight ? '#34D399' : '#0F172A';
   const data = {
     type: 'FeatureCollection' as const,
-    features: hasCoords
-      ? [
-          {
-            type: 'Feature' as const,
-            properties: {},
-            geometry: {
-              type: 'LineString' as const,
-              coordinates: [
-                [
-                  activeOrder.pickup_lng as number,
-                  activeOrder.pickup_lat as number,
-                ],
-                [
-                  activeOrder.delivery_lng as number,
-                  activeOrder.delivery_lat as number,
-                ],
-              ],
+    features:
+      coordinates.length >= 2
+        ? [
+            {
+              type: 'Feature' as const,
+              properties: {},
+              geometry: {
+                type: 'LineString' as const,
+                coordinates,
+              },
             },
-          },
-        ]
-      : [],
+          ]
+        : [],
   };
 
   const existing = map.getSource(DRIVER_ROUTE_SOURCE_ID) as
@@ -164,7 +241,7 @@ function syncDriverRouteLayer(
     return;
   }
 
-  if (!hasCoords) return;
+  if (coordinates.length < 2) return;
 
   map.addSource(DRIVER_ROUTE_SOURCE_ID, {
     type: 'geojson',
@@ -182,7 +259,7 @@ function syncDriverRouteLayer(
     paint: {
       'line-color': lineColor,
       'line-width': 4,
-      'line-dasharray': [2, 2],
+      'line-dasharray': [2, 1.6],
     },
   });
 }
@@ -190,43 +267,31 @@ function syncDriverRouteLayer(
 export default function DriverLiveMap({
   driver,
   livePosition,
-  activeOrder,
+  focusOrder,
   pendingOrders,
   allOrders,
+  bottomPaddingPx = 140,
+  controlsBottomPx = 148,
+  hideControls = false,
 }: DriverLiveMapProps) {
   const [mapTheme, setMapTheme] = useState<MapTheme>(() => readStoredMapTheme());
   const [showHeatmap, setShowHeatmap] = useState(false);
   const [following, setFollowing] = useState(true);
-  const [expanded, setExpanded] = useState(false);
 
+  const wrapperRef = useRef<HTMLDivElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<MapLibreMap | null>(null);
   const selfMarkerRef = useRef<Marker | null>(null);
   const orderMarkersRef = useRef<Marker[]>([]);
   const appliedThemeRef = useRef<MapTheme>(mapTheme);
   const styleReadyRef = useRef(false);
+  const lastFittedKeyRef = useRef<string | null>(null);
 
   const mapThemeRef = useRef(mapTheme);
   const showHeatmapRef = useRef(showHeatmap);
-  const activeOrderRef = useRef(activeOrder);
+  const focusOrderRef = useRef(focusOrder);
   const allOrdersRef = useRef(allOrders);
   const followingRef = useRef(following);
-
-  useEffect(() => {
-    mapThemeRef.current = mapTheme;
-  }, [mapTheme]);
-  useEffect(() => {
-    showHeatmapRef.current = showHeatmap;
-  }, [showHeatmap]);
-  useEffect(() => {
-    activeOrderRef.current = activeOrder;
-  }, [activeOrder]);
-  useEffect(() => {
-    allOrdersRef.current = allOrders;
-  }, [allOrders]);
-  useEffect(() => {
-    followingRef.current = following;
-  }, [following]);
 
   const currentCenter = useMemo(() => {
     if (livePosition) {
@@ -255,11 +320,32 @@ export default function DriverLiveMap({
     };
   }, [livePosition, driver.last_lat, driver.last_lng]);
 
+  const currentCenterRef = useRef(currentCenter);
   const initialCenterRef = useRef(currentCenter);
+
+  useEffect(() => {
+    mapThemeRef.current = mapTheme;
+  }, [mapTheme]);
+  useEffect(() => {
+    showHeatmapRef.current = showHeatmap;
+  }, [showHeatmap]);
+  useEffect(() => {
+    focusOrderRef.current = focusOrder;
+  }, [focusOrder]);
+  useEffect(() => {
+    allOrdersRef.current = allOrders;
+  }, [allOrders]);
+  useEffect(() => {
+    followingRef.current = following;
+  }, [following]);
+  useEffect(() => {
+    currentCenterRef.current = currentCenter;
+  }, [currentCenter]);
 
   // Inicialización única del mapa MapLibre GL
   useEffect(() => {
     const el = containerRef.current;
+    const wrapper = wrapperRef.current;
     if (!el || mapRef.current) return;
 
     const map = new MapLibreMap({
@@ -271,10 +357,6 @@ export default function DriverLiveMap({
     });
 
     appliedThemeRef.current = mapThemeRef.current;
-    map.addControl(
-      new NavigationControl({ showCompass: true, showZoom: true }),
-      'top-left'
-    );
 
     map.on('dragstart', () => {
       setFollowing(false);
@@ -292,7 +374,8 @@ export default function DriverLiveMap({
         );
         syncDriverRouteLayer(
           map,
-          activeOrderRef.current,
+          focusOrderRef.current,
+          currentCenterRef.current,
           mapThemeRef.current === 'night',
           true
         );
@@ -306,9 +389,18 @@ export default function DriverLiveMap({
       map.resize();
     }, 150);
 
+    let observer: ResizeObserver | null = null;
+    if (wrapper && typeof ResizeObserver !== 'undefined') {
+      observer = new ResizeObserver(() => {
+        map.resize();
+      });
+      observer.observe(wrapper);
+    }
+
     return () => {
       styleReadyRef.current = false;
       window.clearTimeout(resizeTimer);
+      observer?.disconnect();
       selfMarkerRef.current?.remove();
       selfMarkerRef.current = null;
       orderMarkersRef.current.forEach((m) => m.remove());
@@ -328,7 +420,7 @@ export default function DriverLiveMap({
     map.setStyle(MAP_STYLES[mapTheme], { diff: false });
   }, [mapTheme]);
 
-  // Posición en vivo del repartidor + seguimiento suave de cámara
+  // Posición en vivo del repartidor + seguimiento suave de cámara cuando no hay ruta enfocada
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
@@ -345,16 +437,22 @@ export default function DriverLiveMap({
       selfMarkerRef.current.setLngLat([currentCenter.lng, currentCenter.lat]);
     }
 
-    if (followingRef.current) {
+    if (followingRef.current && !focusOrderRef.current) {
       map.easeTo({
         center: [currentCenter.lng, currentCenter.lat],
         zoom: Math.max(map.getZoom(), 15),
+        padding: { top: 64, left: 0, right: 0, bottom: bottomPaddingPx },
         duration: 700,
       });
     }
-  }, [currentCenter.lat, currentCenter.lng, currentCenter.simulated]);
+  }, [
+    currentCenter.lat,
+    currentCenter.lng,
+    currentCenter.simulated,
+    bottomPaddingPx,
+  ]);
 
-  // Pines de pedidos activos / disponibles + capa de zonas calientes
+  // Pines de pedido enfocado / disponibles + ruta + capa de calor
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
@@ -362,36 +460,37 @@ export default function DriverLiveMap({
     orderMarkersRef.current.forEach((m) => m.remove());
     orderMarkersRef.current = [];
 
-    if (activeOrder) {
+    if (focusOrder) {
       if (
-        typeof activeOrder.pickup_lat === 'number' &&
-        Number.isFinite(activeOrder.pickup_lat) &&
-        typeof activeOrder.pickup_lng === 'number' &&
-        Number.isFinite(activeOrder.pickup_lng)
+        typeof focusOrder.pickup_lat === 'number' &&
+        Number.isFinite(focusOrder.pickup_lat) &&
+        typeof focusOrder.pickup_lng === 'number' &&
+        Number.isFinite(focusOrder.pickup_lng)
       ) {
-        const el = createOrderPinElement('R', '#059669');
-        const m = new Marker({ element: el, anchor: 'center' })
-          .setLngLat([activeOrder.pickup_lng, activeOrder.pickup_lat])
+        const pickupPin = createOrderPinElement('pickup');
+        const m = new Marker({ element: pickupPin, anchor: 'center' })
+          .setLngLat([focusOrder.pickup_lng, focusOrder.pickup_lat])
           .setPopup(
-            new Popup({ offset: 16, closeButton: false }).setText(
-              `Recogida: ${activeOrder.pickup_address}`
+            new Popup({ offset: 18, closeButton: false }).setText(
+              `Recogida: ${focusOrder.pickup_address}`
             )
           )
           .addTo(map);
         orderMarkersRef.current.push(m);
       }
+
       if (
-        typeof activeOrder.delivery_lat === 'number' &&
-        Number.isFinite(activeOrder.delivery_lat) &&
-        typeof activeOrder.delivery_lng === 'number' &&
-        Number.isFinite(activeOrder.delivery_lng)
+        typeof focusOrder.delivery_lat === 'number' &&
+        Number.isFinite(focusOrder.delivery_lat) &&
+        typeof focusOrder.delivery_lng === 'number' &&
+        Number.isFinite(focusOrder.delivery_lng)
       ) {
-        const el = createOrderPinElement('E', '#D97706');
-        const m = new Marker({ element: el, anchor: 'center' })
-          .setLngLat([activeOrder.delivery_lng, activeOrder.delivery_lat])
+        const deliveryPin = createOrderPinElement('delivery');
+        const m = new Marker({ element: deliveryPin, anchor: 'center' })
+          .setLngLat([focusOrder.delivery_lng, focusOrder.delivery_lat])
           .setPopup(
-            new Popup({ offset: 16, closeButton: false }).setText(
-              `Entrega: ${activeOrder.delivery_address}`
+            new Popup({ offset: 18, closeButton: false }).setText(
+              `Entrega: ${focusOrder.delivery_address}`
             )
           )
           .addTo(map);
@@ -405,12 +504,8 @@ export default function DriverLiveMap({
           typeof ord.pickup_lng === 'number' &&
           Number.isFinite(ord.pickup_lng)
         ) {
-          const el = createOrderPinElement(
-            formatCOP(ord.delivery_fee),
-            '#059669',
-            true
-          );
-          const m = new Marker({ element: el, anchor: 'center' })
+          const pillEl = createPendingFeePill(formatCOP(ord.delivery_fee));
+          const m = new Marker({ element: pillEl, anchor: 'center' })
             .setLngLat([ord.pickup_lng, ord.pickup_lat])
             .setPopup(
               new Popup({ offset: 16, closeButton: false }).setText(
@@ -426,7 +521,8 @@ export default function DriverLiveMap({
     try {
       syncDriverRouteLayer(
         map,
-        activeOrder,
+        focusOrder,
+        currentCenter,
         mapTheme === 'night',
         styleReadyRef.current
       );
@@ -440,137 +536,258 @@ export default function DriverLiveMap({
     } catch {
       // Se sincronizará automáticamente al disparar style.load
     }
-  }, [activeOrder, pendingOrders, allOrders, showHeatmap, mapTheme]);
+
+    // Encuadre automático de la ruta encima de la hoja inferior cuando cambia focusOrder o bottomPaddingPx
+    const fitKey = focusOrder ? `${focusOrder.id}:${bottomPaddingPx}` : null;
+    if (!focusOrder) {
+      lastFittedKeyRef.current = null;
+    } else if (fitKey !== lastFittedKeyRef.current) {
+      lastFittedKeyRef.current = fitKey;
+      const bounds = new LngLatBounds();
+      let pointCount = 0;
+
+      if (
+        Number.isFinite(currentCenter.lat) &&
+        Number.isFinite(currentCenter.lng)
+      ) {
+        bounds.extend([currentCenter.lng, currentCenter.lat]);
+        pointCount += 1;
+      }
+      if (
+        typeof focusOrder.pickup_lat === 'number' &&
+        Number.isFinite(focusOrder.pickup_lat) &&
+        typeof focusOrder.pickup_lng === 'number' &&
+        Number.isFinite(focusOrder.pickup_lng)
+      ) {
+        bounds.extend([focusOrder.pickup_lng, focusOrder.pickup_lat]);
+        pointCount += 1;
+      }
+      if (
+        typeof focusOrder.delivery_lat === 'number' &&
+        Number.isFinite(focusOrder.delivery_lat) &&
+        typeof focusOrder.delivery_lng === 'number' &&
+        Number.isFinite(focusOrder.delivery_lng)
+      ) {
+        bounds.extend([focusOrder.delivery_lng, focusOrder.delivery_lat]);
+        pointCount += 1;
+      }
+
+      if (pointCount >= 2) {
+        const containerHeight = wrapperRef.current?.clientHeight || 760;
+        const safeBottomPadding = Math.max(
+          80,
+          Math.min(bottomPaddingPx, Math.max(140, containerHeight - 165))
+        );
+        try {
+          map.fitBounds(bounds, {
+            padding: {
+              top: 76,
+              left: 44,
+              right: 44,
+              bottom: safeBottomPadding,
+            },
+            maxZoom: 15.5,
+            duration: 550,
+          });
+        } catch {
+          // Evitar fallo si el contenedor todavía está midiendo
+        }
+      }
+    }
+  }, [
+    focusOrder,
+    pendingOrders,
+    allOrders,
+    showHeatmap,
+    mapTheme,
+    bottomPaddingPx,
+    currentCenter,
+  ]);
 
   const handleRecenter = () => {
     setFollowing(true);
-    mapRef.current?.flyTo({
+    const map = mapRef.current;
+    if (!map) return;
+
+    if (focusOrder) {
+      const bounds = new LngLatBounds();
+      let points = 0;
+      bounds.extend([currentCenter.lng, currentCenter.lat]);
+      points += 1;
+      if (
+        typeof focusOrder.pickup_lat === 'number' &&
+        typeof focusOrder.pickup_lng === 'number'
+      ) {
+        bounds.extend([focusOrder.pickup_lng, focusOrder.pickup_lat]);
+        points += 1;
+      }
+      if (
+        typeof focusOrder.delivery_lat === 'number' &&
+        typeof focusOrder.delivery_lng === 'number'
+      ) {
+        bounds.extend([focusOrder.delivery_lng, focusOrder.delivery_lat]);
+        points += 1;
+      }
+      if (points >= 2) {
+        const containerHeight = wrapperRef.current?.clientHeight || 760;
+        const safeBottomPadding = Math.max(
+          80,
+          Math.min(bottomPaddingPx, Math.max(140, containerHeight - 165))
+        );
+        map.fitBounds(bounds, {
+          padding: {
+            top: 76,
+            left: 44,
+            right: 44,
+            bottom: safeBottomPadding,
+          },
+          maxZoom: 15.5,
+          duration: 550,
+        });
+        return;
+      }
+    }
+
+    map.flyTo({
       center: [currentCenter.lng, currentCenter.lat],
       zoom: 15.5,
+      padding: { top: 64, left: 0, right: 0, bottom: bottomPaddingPx },
       duration: 600,
     });
   };
 
-  const handleToggleExpand = () => {
-    setExpanded((prev) => !prev);
-    window.setTimeout(() => {
-      mapRef.current?.resize();
-    }, 240);
-  };
-
   return (
-    <section
-      aria-label="Mapa en vivo del repartidor"
-      className="rounded-3xl border-2 border-slate-300 bg-white p-3 shadow-sm space-y-2.5"
+    <div
+      ref={wrapperRef}
+      className={`relative h-full w-full overflow-hidden ${
+        mapTheme === 'night' ? 'bg-[#334155]' : 'bg-[#f8f4f0]'
+      }`}
     >
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2 min-w-0">
-          <span
-            className={`h-2.5 w-2.5 rounded-full shrink-0 ${
-              currentCenter.simulated
-                ? 'bg-amber-500 animate-pulse'
-                : 'bg-sky-500 animate-pulse'
-            }`}
-          />
-          <p className="text-xs font-black uppercase tracking-wider text-slate-800 truncate">
-            Mapa en vivo ·{' '}
-            {following ? 'Siguiendo tu ruta' : 'Vista libre'}
-          </p>
+      {/* Contenedor dedicado para MapLibre: className estática */}
+      <div
+        ref={containerRef}
+        className="w-full h-full"
+        aria-label="Mapa en tiempo real del repartidor"
+      />
+
+      {/* Leyenda del mapa de calor (arriba a la izquierda bajo el botón flotante de menú) */}
+      {showHeatmap && !hideControls && (
+        <div className="pointer-events-none absolute top-[68px] left-3 z-20 flex items-center gap-2 rounded-full border border-slate-700/20 bg-white/95 px-3 py-1.5 text-[11px] font-extrabold text-slate-900 shadow-md backdrop-blur-xs">
+          <span>Alta demanda:</span>
+          <span className="h-2.5 w-14 rounded-full bg-gradient-to-r from-emerald-500 via-yellow-400 via-orange-500 to-red-600" />
+          <span>+ Pedidos</span>
         </div>
+      )}
 
-        <div className="flex flex-wrap items-center gap-1.5">
-          {!following && (
-            <button
-              type="button"
-              onClick={handleRecenter}
-              className="inline-flex items-center gap-1 rounded-xl bg-sky-600 hover:bg-sky-700 px-2.5 py-1.5 text-xs font-black text-white shadow-xs cursor-pointer"
-            >
-              <LocateFixed className="h-3.5 w-3.5" />
-              Centrar
-            </button>
-          )}
-
+      {/* En modo pedido entrante (hideControls): solo botón compacto de re-centrado arriba a la derecha */}
+      {hideControls ? (
+        <div className="absolute top-[68px] right-3 z-20">
           <button
             type="button"
-            onClick={() => setShowHeatmap((prev) => !prev)}
-            className={`inline-flex items-center gap-1 rounded-xl border-2 px-2.5 py-1.5 text-xs font-extrabold cursor-pointer transition-colors ${
-              showHeatmap
-                ? 'border-orange-500 bg-orange-50 text-orange-950'
-                : 'border-slate-300 bg-slate-50 text-slate-800 hover:bg-slate-100'
-            }`}
-            title="Ver zonas donde más caen domicilios"
+            onClick={handleRecenter}
+            aria-label="Centrar mapa"
+            title="Centrar ruta"
+            className="flex h-11 w-11 items-center justify-center rounded-full border border-slate-200 bg-white/95 text-slate-900 shadow-lg backdrop-blur-xs transition active:scale-95 hover:bg-slate-50 cursor-pointer"
           >
-            <Flame
-              className={`h-3.5 w-3.5 ${
-                showHeatmap ? 'text-orange-600' : 'text-slate-600'
+            <LocateFixed
+              className={`h-5 w-5 ${
+                following ? 'text-emerald-600' : 'text-sky-600'
               }`}
             />
-            Zonas
-          </button>
-
-          <button
-            type="button"
-            onClick={() =>
-              setMapTheme((prev) => (prev === 'day' ? 'night' : 'day'))
-            }
-            className={`inline-flex items-center gap-1 rounded-xl border-2 px-2.5 py-1.5 text-xs font-extrabold cursor-pointer transition-colors ${
-              mapTheme === 'night'
-                ? 'border-slate-700 bg-slate-900 text-amber-300'
-                : 'border-slate-300 bg-white text-slate-800 hover:bg-slate-100'
-            }`}
-          >
-            {mapTheme === 'day' ? (
-              <>
-                <Moon className="h-3.5 w-3.5" />
-                Noche
-              </>
-            ) : (
-              <>
-                <Sun className="h-3.5 w-3.5" />
-                Día
-              </>
-            )}
-          </button>
-
-          <button
-            type="button"
-            onClick={handleToggleExpand}
-            aria-label={expanded ? 'Reducir mapa' : 'Ampliar mapa'}
-            className="inline-flex items-center gap-1 rounded-xl border-2 border-slate-300 bg-white hover:bg-slate-100 px-2 py-1.5 text-xs font-extrabold text-slate-800 cursor-pointer"
-          >
-            {expanded ? (
-              <Minimize2 className="h-3.5 w-3.5" />
-            ) : (
-              <Maximize2 className="h-3.5 w-3.5" />
-            )}
           </button>
         </div>
-      </div>
-
-      {/* Contenedor dedicado: la clase de containerRef permanece estática para conservar maplibregl-map */}
-      <div
-        className={`relative w-full rounded-2xl border-2 overflow-hidden transition-[height] duration-200 ${
-          expanded ? 'h-[380px]' : 'h-60'
-        } ${
-          mapTheme === 'night'
-            ? 'border-slate-700 bg-[#334155]'
-            : 'border-slate-300 bg-[#f8f4f0]'
-        }`}
-      >
+      ) : (
+        /* Controles flotantes a la derecha encima de la hoja inferior */
         <div
-          ref={containerRef}
-          className="w-full h-full"
-          aria-label="Mapa en tiempo real del repartidor"
-        />
+          className="absolute right-3 z-20 flex flex-col items-end gap-2 transition-[bottom] duration-200"
+          style={{ bottom: `${controlsBottomPx}px` }}
+        >
+          {/* Botones Día/Noche + Zonas */}
+          <div className="flex flex-col items-end gap-2">
+            <button
+              type="button"
+              onClick={() =>
+                setMapTheme((prev) => (prev === 'day' ? 'night' : 'day'))
+              }
+              aria-label={
+                mapTheme === 'day'
+                  ? 'Cambiar mapa a modo noche'
+                  : 'Cambiar mapa a modo día'
+              }
+              className={`inline-flex h-10 items-center gap-1.5 rounded-full border px-3 text-xs font-black shadow-md backdrop-blur-xs transition active:scale-95 cursor-pointer ${
+                mapTheme === 'night'
+                  ? 'border-slate-700 bg-slate-900/95 text-amber-300'
+                  : 'border-slate-200 bg-white/95 text-slate-900 hover:bg-slate-50'
+              }`}
+            >
+              {mapTheme === 'day' ? (
+                <>
+                  <Moon className="h-3.5 w-3.5" />
+                  <span>Noche</span>
+                </>
+              ) : (
+                <>
+                  <Sun className="h-3.5 w-3.5" />
+                  <span>Día</span>
+                </>
+              )}
+            </button>
 
-        {showHeatmap && (
-          <div className="pointer-events-none absolute bottom-2 left-2 z-20 flex items-center gap-2 rounded-xl border border-slate-700/30 bg-white/95 px-2.5 py-1 text-[11px] font-extrabold text-slate-900 shadow-sm backdrop-blur-xs">
-            <span>Alta demanda:</span>
-            <span className="h-2.5 w-16 rounded-full bg-gradient-to-r from-emerald-500 via-yellow-400 via-orange-500 to-red-600" />
-            <span>+ Pedidos</span>
+            <button
+              type="button"
+              onClick={() => setShowHeatmap((prev) => !prev)}
+              aria-pressed={showHeatmap}
+              title="Ver zonas donde más caen domicilios"
+              className={`inline-flex h-10 items-center gap-1.5 rounded-full border px-3 text-xs font-black shadow-md backdrop-blur-xs transition active:scale-95 cursor-pointer ${
+                showHeatmap
+                  ? 'border-orange-500 bg-orange-500 text-white'
+                  : 'border-slate-200 bg-white/95 text-slate-900 hover:bg-slate-50'
+              }`}
+            >
+              <Flame
+                className={`h-3.5 w-3.5 ${
+                  showHeatmap ? 'text-white' : 'text-orange-600'
+                }`}
+              />
+              <span>Zonas</span>
+            </button>
           </div>
-        )}
-      </div>
-    </section>
+
+          {/* Zoom + / - */}
+          <div className="flex flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white/95 shadow-md backdrop-blur-xs">
+            <button
+              type="button"
+              onClick={() => mapRef.current?.zoomIn({ duration: 220 })}
+              aria-label="Acercar mapa"
+              className="flex h-10 w-10 items-center justify-center border-b border-slate-200 text-slate-900 hover:bg-slate-100 active:bg-slate-200 cursor-pointer"
+            >
+              <Plus className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => mapRef.current?.zoomOut({ duration: 220 })}
+              aria-label="Alejar mapa"
+              className="flex h-10 w-10 items-center justify-center text-slate-900 hover:bg-slate-100 active:bg-slate-200 cursor-pointer"
+            >
+              <Minus className="h-4 w-4" />
+            </button>
+          </div>
+
+          {/* Botón Centrar GPS */}
+          <button
+            type="button"
+            onClick={handleRecenter}
+            aria-label="Centrar en mi ubicación"
+            className={`flex h-11 w-11 items-center justify-center rounded-full border shadow-lg transition active:scale-95 cursor-pointer ${
+              !following
+                ? 'border-sky-700 bg-sky-600 text-white animate-pulse'
+                : 'border-slate-200 bg-white/95 text-slate-900 hover:bg-slate-50'
+            }`}
+          >
+            <LocateFixed className="h-5 w-5" />
+          </button>
+        </div>
+      )}
+    </div>
   );
 }

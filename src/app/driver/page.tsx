@@ -4,17 +4,25 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import dynamic from 'next/dynamic';
 import {
   AlertCircle,
+  ArrowLeft,
+  Bike,
   CheckCircle2,
-  ClipboardList,
+  ChevronDown,
+  ChevronUp,
+  Info,
+  KeyRound,
   LocateFixed,
-  Power,
+  Mail,
+  MapPin,
+  Menu,
+  Phone,
   Radio,
   ShieldCheck,
-  ShieldOff,
   Wallet,
   X,
+  Zap,
 } from 'lucide-react';
-import type { Order, OrderOffer } from '@/types/database';
+import type { Order, OrderOffer, Profile } from '@/types/database';
 import {
   acceptOrder,
   computeDailyFinances,
@@ -53,23 +61,101 @@ import {
   unlockAudioContext,
 } from '@/components/driver/alertSound';
 import { ActiveOrderView } from '@/components/driver/ActiveOrderView';
-import { AvailableOrdersView } from '@/components/driver/AvailableOrdersView';
+import { ChangePasswordModal } from '@/components/driver/ChangePasswordModal';
 import { DriverEarningsView } from '@/components/driver/DriverEarningsView';
+import { DriverOfflineHome } from '@/components/driver/DriverOfflineHome';
+import {
+  DriverSideDrawer,
+  type DriverDrawerView,
+} from '@/components/driver/DriverSideDrawer';
+import { IncomingOrderSheet } from '@/components/driver/IncomingOrderSheet';
 
 const DriverLiveMap = dynamic(
   () => import('@/components/driver/DriverLiveMap'),
   {
     ssr: false,
     loading: () => (
-      <div className="flex h-60 w-full items-center justify-center rounded-3xl border-2 border-slate-300 bg-slate-100 text-xs font-extrabold text-slate-600">
+      <div className="flex h-full w-full items-center justify-center bg-slate-100 text-xs font-extrabold text-slate-600">
         Cargando mapa en vivo...
       </div>
     ),
   }
 );
 
-type DriverTab = 'orders' | 'earnings';
+const MANUAL_OFFER_MS = 30_000;
+const REJECT_COOLDOWN_MS = 180_000; // 3 minutos
+
 type GpsSourceMode = 'checking' | 'real' | 'simulated';
+
+interface PresentedPrompt {
+  orderId: string;
+  offerId: string | null;
+  startedAtMs: number;
+  expiresAtMs: number;
+}
+
+function getAutoAcceptStorageKey(driverId: string): string {
+  return `nexa_driver_auto_accept_v1_${driverId}`;
+}
+
+function getCooldownsStorageKey(driverId: string): string {
+  return `nexa_driver_order_cooldowns_v1_${driverId}`;
+}
+
+function readStoredAutoAccept(driverId: string): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return window.localStorage.getItem(getAutoAcceptStorageKey(driverId)) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function writeStoredAutoAccept(driverId: string, enabled: boolean): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(
+      getAutoAcceptStorageKey(driverId),
+      enabled ? '1' : '0'
+    );
+  } catch {
+    // Ignorar error de almacenamiento
+  }
+}
+
+function readStoredCooldowns(driverId: string): Record<string, number> {
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = window.localStorage.getItem(getCooldownsStorageKey(driverId));
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    const now = Date.now();
+    const cleaned: Record<string, number> = {};
+    for (const [k, v] of Object.entries(parsed)) {
+      if (typeof v === 'number' && Number.isFinite(v) && v > now) {
+        cleaned[k] = v;
+      }
+    }
+    return cleaned;
+  } catch {
+    return {};
+  }
+}
+
+function writeStoredCooldowns(
+  driverId: string,
+  cooldowns: Record<string, number>
+): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(
+      getCooldownsStorageKey(driverId),
+      JSON.stringify(cooldowns)
+    );
+  } catch {
+    // Ignorar error de almacenamiento
+  }
+}
 
 function getQuickFallbackPosition(
   driverId: string,
@@ -163,9 +249,56 @@ function acquireQuickCoordinates(
 }
 
 export default function DriverHomePage() {
-  const { driver, setDriverSnapshot, refreshSession } = useDriverSession();
+  const { driver, setDriverSnapshot, refreshSession, logoutDriver } =
+    useDriverSession();
 
-  const [activeTab, setActiveTab] = useState<DriverTab>('orders');
+  if (!driver) {
+    return null;
+  }
+
+  return (
+    <DriverHomeWorkspace
+      key={driver.id}
+      driver={driver}
+      setDriverSnapshot={setDriverSnapshot}
+      refreshSession={refreshSession}
+      logoutDriver={logoutDriver}
+    />
+  );
+}
+
+interface DriverHomeWorkspaceProps {
+  driver: Profile;
+  setDriverSnapshot: (updated: Profile) => void;
+  refreshSession: () => Promise<void>;
+  logoutDriver: () => Promise<void>;
+}
+
+function DriverHomeWorkspace({
+  driver,
+  setDriverSnapshot,
+  refreshSession,
+  logoutDriver,
+}: DriverHomeWorkspaceProps) {
+  const [activeView, setActiveView] = useState<DriverDrawerView>('home');
+  const [drawerOpen, setDrawerOpen] = useState<boolean>(false);
+  const [showPasswordModal, setShowPasswordModal] = useState<boolean>(false);
+
+  const [autoAccept, setAutoAccept] = useState<boolean>(() =>
+    readStoredAutoAccept(driver.id)
+  );
+  const [orderCooldowns, setOrderCooldowns] = useState<Record<string, number>>(
+    () => readStoredCooldowns(driver.id)
+  );
+  const [presentedPrompt, setPresentedPrompt] =
+    useState<PresentedPrompt | null>(null);
+  const [pendingStartOrderId, setPendingStartOrderId] = useState<string | null>(
+    null
+  );
+  const [activeSheetCollapsed, setActiveSheetCollapsed] =
+    useState<boolean>(false);
+  const [showAutoAcceptInfo, setShowAutoAcceptInfo] = useState<boolean>(false);
+
   const [orders, setOrders] = useState<Order[]>([]);
   const [activeOffer, setActiveOffer] = useState<{
     offer: OrderOffer;
@@ -174,6 +307,7 @@ export default function DriverHomePage() {
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
 
   const [togglingOnline, setTogglingOnline] = useState<boolean>(false);
+  const [refreshingData, setRefreshingData] = useState<boolean>(false);
   const [busyOrderId, setBusyOrderId] = useState<string | null>(null);
   const [statusUpdating, setStatusUpdating] = useState<boolean>(false);
   const [gpsMode, setGpsMode] = useState<GpsSourceMode>('checking');
@@ -184,9 +318,16 @@ export default function DriverHomePage() {
   const [collisionAlert, setCollisionAlert] = useState<string | null>(null);
   const [feedbackToast, setFeedbackToast] = useState<string | null>(null);
 
-  const alertedOrdersByDriverRef = useRef<Map<string, Set<string>>>(new Map());
-  const alertedOffersByDriverRef = useRef<Map<string, Set<string>>>(new Map());
-  const seededDriverBaselineRef = useRef<Set<string>>(new Set());
+  const driverRef = useRef(driver);
+  const autoAcceptRef = useRef(autoAccept);
+  const orderCooldownsRef = useRef(orderCooldowns);
+  const presentedPromptRef = useRef(presentedPrompt);
+  const busyOrderIdRef = useRef(busyOrderId);
+  const ordersRef = useRef<Order[]>(orders);
+  const activeOfferRef = useRef(activeOffer);
+
+  const autoAcceptAttemptedRef = useRef<Set<string>>(new Set());
+  const alertedPromptKeysRef = useRef<Set<string>>(new Set());
   const toastTimerRef = useRef<number | null>(null);
   const latestLivePosRef = useRef<LivePosition | null>(null);
   const lastRemotePushRef = useRef<{
@@ -194,11 +335,29 @@ export default function DriverHomePage() {
     lng: number;
     atMs: number;
   } | null>(null);
+  const swipeTouchStartRef = useRef<{ x: number; y: number } | null>(null);
 
-  const driverRef = useRef(driver);
   useEffect(() => {
     driverRef.current = driver;
   }, [driver]);
+  useEffect(() => {
+    autoAcceptRef.current = autoAccept;
+  }, [autoAccept]);
+  useEffect(() => {
+    orderCooldownsRef.current = orderCooldowns;
+  }, [orderCooldowns]);
+  useEffect(() => {
+    presentedPromptRef.current = presentedPrompt;
+  }, [presentedPrompt]);
+  useEffect(() => {
+    busyOrderIdRef.current = busyOrderId;
+  }, [busyOrderId]);
+  useEffect(() => {
+    ordersRef.current = orders;
+  }, [orders]);
+  useEffect(() => {
+    activeOfferRef.current = activeOffer;
+  }, [activeOffer]);
 
   const showToast = useCallback((message: string) => {
     setFeedbackToast(message);
@@ -212,6 +371,53 @@ export default function DriverHomePage() {
     }
   }, []);
 
+  const updatePresentedPrompt = useCallback(
+    (next: PresentedPrompt | null) => {
+      presentedPromptRef.current = next;
+      setPresentedPrompt(next);
+    },
+    []
+  );
+
+  const updateBusyOrderId = useCallback((next: string | null) => {
+    busyOrderIdRef.current = next;
+    setBusyOrderId(next);
+  }, []);
+
+  const recordOrderCooldown = useCallback(
+    (orderId: string, expiresAtMs: number) => {
+      const now = Date.now();
+      const next: Record<string, number> = {};
+      for (const [id, until] of Object.entries(orderCooldownsRef.current)) {
+        if (until > now) next[id] = until;
+      }
+      next[orderId] = expiresAtMs;
+      orderCooldownsRef.current = next;
+      setOrderCooldowns(next);
+      writeStoredCooldowns(driverRef.current.id, next);
+    },
+    []
+  );
+
+  const pruneExpiredCooldowns = useCallback((now: number) => {
+    const prev = orderCooldownsRef.current;
+    let changed = false;
+    const next: Record<string, number> = {};
+    for (const [id, until] of Object.entries(prev)) {
+      if (until > now) {
+        next[id] = until;
+      } else {
+        changed = true;
+      }
+    }
+    if (changed) {
+      orderCooldownsRef.current = next;
+      setOrderCooldowns(next);
+      writeStoredCooldowns(driverRef.current.id, next);
+    }
+    return next;
+  }, []);
+
   const syncSoundConfig = useCallback(() => {
     void getAlertSoundConfig()
       .then((cfg) => {
@@ -222,111 +428,214 @@ export default function DriverHomePage() {
       });
   }, []);
 
-  const syncDriverOrdersAndOffers = useCallback(async (driverId: string) => {
+  const triggerAutoAcceptOrder = useCallback(
+    async (order: Order) => {
+      const currentDriver = driverRef.current;
+      if (busyOrderIdRef.current) return;
+
+      updateBusyOrderId(order.id);
+      setCollisionAlert(null);
+
+      try {
+        await unlockAudioContext();
+        const result = await acceptOrder(order.id, currentDriver.id);
+        if (!result.success) {
+          setCollisionAlert(
+            result.message || 'Este pedido ya fue tomado por otro repartidor'
+          );
+          const refreshed = await getOrders();
+          ordersRef.current = refreshed;
+          setOrders(refreshed);
+          return;
+        }
+
+        void playNewOrderAlert();
+        void notifyNewOrderOnDevice(
+          `¡Pedido autoaceptado ${order.order_code}!`,
+          `${formatCOP(order.delivery_fee)} · Toca Comenzar para ir a recoger.`
+        );
+        setPendingStartOrderId(order.id);
+        setActiveSheetCollapsed(false);
+        setActiveView('home');
+
+        const [ordersList, currentOffer] = await Promise.all([
+          getOrders(),
+          getActiveOfferForDriver(currentDriver.id),
+          refreshSession(),
+        ]);
+        ordersRef.current = ordersList;
+        activeOfferRef.current = currentOffer;
+        setOrders(ordersList);
+        setActiveOffer(currentOffer);
+      } catch (err) {
+        setCollisionAlert(
+          err instanceof Error
+            ? err.message
+            : 'Este pedido ya fue tomado por otro repartidor'
+        );
+      } finally {
+        updateBusyOrderId(null);
+      }
+    },
+    [refreshSession, updateBusyOrderId]
+  );
+
+  const evaluateDispatchFlow = useCallback(
+    (
+      ordersList: Order[],
+      currentOffer: { offer: OrderOffer; order: Order } | null,
+      now: number
+    ) => {
+      const currentDriver = driverRef.current;
+      if (
+        !currentDriver.is_online ||
+        currentDriver.is_active === false
+      ) {
+        if (presentedPromptRef.current) {
+          updatePresentedPrompt(null);
+        }
+        return;
+      }
+
+      const activeSvc = ordersList.find(
+        (o) =>
+          o.driver_id === currentDriver.id &&
+          (o.status === 'accepted' || o.status === 'picked_up')
+      );
+
+      if (activeSvc) {
+        if (presentedPromptRef.current) {
+          updatePresentedPrompt(null);
+        }
+        return;
+      }
+
+      const cooldowns = pruneExpiredCooldowns(now);
+
+      const validOffer =
+        currentOffer &&
+        currentOffer.order.status === 'pending' &&
+        (cooldowns[currentOffer.order.id] ?? 0) <= now &&
+        new Date(currentOffer.offer.expires_at).getTime() > now
+          ? currentOffer
+          : null;
+
+      const eligibleFreeOrders = ordersList.filter(
+        (o) =>
+          o.status === 'pending' &&
+          o.dispatch_mode === 'first_come' &&
+          (cooldowns[o.id] ?? 0) <= now
+      );
+
+      // Rama 1: Autoaceptación ACTIVA
+      if (autoAcceptRef.current) {
+        if (presentedPromptRef.current) {
+          updatePresentedPrompt(null);
+        }
+
+        const candidate = validOffer?.order ?? eligibleFreeOrders[0] ?? null;
+        if (
+          candidate &&
+          !autoAcceptAttemptedRef.current.has(candidate.id) &&
+          !busyOrderIdRef.current
+        ) {
+          autoAcceptAttemptedRef.current.add(candidate.id);
+          void triggerAutoAcceptOrder(candidate);
+        }
+        return;
+      }
+
+      // Rama 2: Aceptación Manual con conteo de 30s y enfriamiento de 3 min
+      const currentPrompt = presentedPromptRef.current;
+      if (currentPrompt) {
+        const matchedOrder = ordersList.find(
+          (o) => o.id === currentPrompt.orderId
+        );
+        const stillValidOrder =
+          Boolean(matchedOrder) && matchedOrder?.status === 'pending';
+        const stillValidOffer =
+          !currentPrompt.offerId ||
+          (validOffer !== null && validOffer.offer.id === currentPrompt.offerId);
+
+        if (!stillValidOrder) {
+          updatePresentedPrompt(null);
+          return;
+        }
+
+        if (now >= currentPrompt.expiresAtMs || !stillValidOffer) {
+          recordOrderCooldown(currentPrompt.orderId, now + REJECT_COOLDOWN_MS);
+          if (currentPrompt.offerId) {
+            void rejectOrderOffer(currentPrompt.offerId, currentDriver.id);
+          }
+          updatePresentedPrompt(null);
+          showToast(
+            'Tiempo agotado (30s). El pedido volverá en 3 min si nadie lo toma.'
+          );
+          return;
+        }
+        return;
+      }
+
+      // Presentar el siguiente pedido disponible
+      const nextOffer = validOffer;
+      const nextFree = eligibleFreeOrders[0] ?? null;
+      const candidateOrder = nextOffer?.order ?? nextFree;
+
+      if (!candidateOrder) return;
+
+      const offerExpiresAt = nextOffer
+        ? Math.min(
+            now + MANUAL_OFFER_MS,
+            Math.max(
+              now + 1000,
+              new Date(nextOffer.offer.expires_at).getTime()
+            )
+          )
+        : now + MANUAL_OFFER_MS;
+
+      const nextPrompt: PresentedPrompt = {
+        orderId: candidateOrder.id,
+        offerId: nextOffer?.offer.id ?? null,
+        startedAtMs: now,
+        expiresAtMs: offerExpiresAt,
+      };
+      updatePresentedPrompt(nextPrompt);
+
+      const alertKey = `${candidateOrder.id}:${Math.floor(now / REJECT_COOLDOWN_MS)}`;
+      if (!alertedPromptKeysRef.current.has(alertKey)) {
+        alertedPromptKeysRef.current.add(alertKey);
+        void playNewOrderAlert();
+        void notifyNewOrderOnDevice(
+          nextOffer
+            ? `¡Oferta cercana ${candidateOrder.order_code}!`
+            : `¡Nuevo domicilio ${candidateOrder.order_code}!`,
+          `${formatCOP(candidateOrder.delivery_fee)} · Recoge en ${candidateOrder.pickup_address}`
+        );
+      }
+    },
+    [
+      pruneExpiredCooldowns,
+      recordOrderCooldown,
+      showToast,
+      triggerAutoAcceptOrder,
+      updatePresentedPrompt,
+    ]
+  );
+
+  const syncDriverOrdersAndOffers = useCallback(async () => {
+    const activeDriverId = driverRef.current.id;
     const [ordersList, currentOffer] = await Promise.all([
       getOrders(),
-      getActiveOfferForDriver(driverId),
+      getActiveOfferForDriver(activeDriverId),
     ]);
 
+    ordersRef.current = ordersList;
+    activeOfferRef.current = currentOffer;
     setOrders(ordersList);
     setActiveOffer(currentOffer);
 
-    const currentDriver = driverRef.current;
-    if (!currentDriver || currentDriver.id !== driverId) {
-      return;
-    }
-
-    let seenOrders = alertedOrdersByDriverRef.current.get(driverId);
-    if (!seenOrders) {
-      seenOrders = new Set<string>();
-      alertedOrdersByDriverRef.current.set(driverId, seenOrders);
-    }
-
-    let seenOffers = alertedOffersByDriverRef.current.get(driverId);
-    if (!seenOffers) {
-      seenOffers = new Set<string>();
-      alertedOffersByDriverRef.current.set(driverId, seenOffers);
-    }
-
-    const freePending = ordersList.filter(
-      (o) => o.status === 'pending' && o.dispatch_mode === 'first_come'
-    );
-
-    const hasActiveService = ordersList.some(
-      (o) =>
-        o.driver_id === driverId &&
-        (o.status === 'accepted' || o.status === 'picked_up')
-    );
-
-    const isInitialSeed = !seededDriverBaselineRef.current.has(driverId);
-    if (isInitialSeed) {
-      seededDriverBaselineRef.current.add(driverId);
-      const recentThresholdMs = Date.now() - 8_000;
-      let shouldRingInitial = false;
-
-      for (const ord of freePending) {
-        seenOrders.add(ord.id);
-        if (new Date(ord.created_at).getTime() >= recentThresholdMs) {
-          shouldRingInitial = true;
-        }
-      }
-
-      if (currentOffer) {
-        seenOffers.add(currentOffer.offer.id);
-        shouldRingInitial = true;
-      }
-
-      if (
-        shouldRingInitial &&
-        currentDriver.is_online &&
-        currentDriver.is_active !== false &&
-        !hasActiveService
-      ) {
-        void playNewOrderAlert();
-      }
-      return;
-    }
-
-    let newestFreeOrder: Order | null = null;
-    let hasNewOffer = false;
-
-    if (currentOffer && !seenOffers.has(currentOffer.offer.id)) {
-      seenOffers.add(currentOffer.offer.id);
-      hasNewOffer = true;
-    }
-
-    for (const ord of freePending) {
-      if (!seenOrders.has(ord.id)) {
-        seenOrders.add(ord.id);
-        if (!newestFreeOrder) {
-          newestFreeOrder = ord;
-        }
-      }
-    }
-
-    const hasBrandNewAlert = hasNewOffer || Boolean(newestFreeOrder);
-
-    if (
-      hasBrandNewAlert &&
-      currentDriver.is_online &&
-      currentDriver.is_active !== false &&
-      !hasActiveService
-    ) {
-      void playNewOrderAlert();
-
-      if (hasNewOffer && currentOffer) {
-        void notifyNewOrderOnDevice(
-          `¡Oferta cercana ${currentOffer.order.order_code}!`,
-          `${formatCOP(currentOffer.order.delivery_fee)} · Recoge en ${currentOffer.order.pickup_address}`
-        );
-      } else if (newestFreeOrder) {
-        void notifyNewOrderOnDevice(
-          `¡Nuevo domicilio ${newestFreeOrder.order_code}!`,
-          `${formatCOP(newestFreeOrder.delivery_fee)} · ${newestFreeOrder.pickup_address}`
-        );
-      }
-    }
-  }, []);
+    evaluateDispatchFlow(ordersList, currentOffer, Date.now());
+  }, [evaluateDispatchFlow]);
 
   // Revisión inicial de permisos nativos si corre dentro de APK Android
   useEffect(() => {
@@ -340,38 +649,47 @@ export default function DriverHomePage() {
     };
   }, []);
 
-  // Suscripción en tiempo real + sonido configurado + ofertas cercanas
+  // Limpiar temporizador de toast al desmontar
   useEffect(() => {
-    if (!driver?.id) return;
-    const activeDriverId = driver.id;
+    return () => {
+      if (toastTimerRef.current) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+    };
+  }, []);
+
+  // Suscripción en tiempo real + sonido configurado + ofertas cercanas + reloj 250ms
+  useEffect(() => {
     let active = true;
 
     syncSoundConfig();
 
     void tickNearestOffers().then(() => {
       if (active) {
-        void syncDriverOrdersAndOffers(activeDriverId);
+        void syncDriverOrdersAndOffers();
       }
     });
 
     const unsubscribe = subscribeRealtime(() => {
       if (!active) return;
       syncSoundConfig();
-      void syncDriverOrdersAndOffers(activeDriverId);
+      void syncDriverOrdersAndOffers();
     });
 
     const tickInterval = window.setInterval(() => {
       if (!active) return;
       void tickNearestOffers().then(() => {
         if (active) {
-          void syncDriverOrdersAndOffers(activeDriverId);
+          void syncDriverOrdersAndOffers();
         }
       });
     }, 1000);
 
     const clockInterval = window.setInterval(() => {
       if (!active) return;
-      setNowMs(Date.now());
+      const now = Date.now();
+      setNowMs(now);
+      evaluateDispatchFlow(ordersRef.current, activeOfferRef.current, now);
     }, 250);
 
     return () => {
@@ -380,11 +698,11 @@ export default function DriverHomePage() {
       window.clearInterval(tickInterval);
       window.clearInterval(clockInterval);
     };
-  }, [driver?.id, syncDriverOrdersAndOffers, syncSoundConfig]);
+  }, [evaluateDispatchFlow, syncDriverOrdersAndOffers, syncSoundConfig]);
 
-  // Seguimiento GPS continuo estilo Rappi + WakeLock mientras el repartidor esté conectado
+  // Seguimiento GPS continuo + WakeLock mientras el repartidor esté conectado
   useEffect(() => {
-    if (!driver?.id || !driver.is_online || driver.is_active === false) {
+    if (!driver.is_online || driver.is_active === false) {
       return;
     }
 
@@ -395,8 +713,8 @@ export default function DriverHomePage() {
 
     void startLiveLocationWatch({
       driverId: activeDriverId,
-      fallbackLat: driverRef.current?.last_lat ?? null,
-      fallbackLng: driverRef.current?.last_lng ?? null,
+      fallbackLat: driverRef.current.last_lat ?? null,
+      fallbackLng: driverRef.current.last_lng ?? null,
       onPosition: (pos) => {
         if (!active) return;
         latestLivePosRef.current = pos;
@@ -449,11 +767,7 @@ export default function DriverHomePage() {
       stopWatch?.();
       releaseWakeLock?.();
     };
-  }, [driver?.id, driver?.is_online, driver?.is_active, setDriverSnapshot]);
-
-  if (!driver) {
-    return null;
-  }
+  }, [driver.id, driver.is_online, driver.is_active, setDriverSnapshot]);
 
   const isSuspended = driver.is_active === false;
 
@@ -469,8 +783,57 @@ export default function DriverHomePage() {
       order.status === 'pending' && order.dispatch_mode === 'first_come'
   );
 
+  const visibleFreeOrders = freePendingOrders.filter(
+    (order) => (orderCooldowns[order.id] ?? 0) <= nowMs
+  );
+
+  const visiblePromptOrder =
+    !activeOrder &&
+    driver.is_online &&
+    !isSuspended &&
+    !autoAccept &&
+    presentedPrompt
+      ? orders.find(
+          (o) => o.id === presentedPrompt.orderId && o.status === 'pending'
+        ) ?? null
+      : null;
+
+  const showAutoAssignedSheet = Boolean(
+    activeOrder && pendingStartOrderId === activeOrder.id
+  );
+  const showManualOfferSheet = Boolean(visiblePromptOrder && presentedPrompt);
+  const focusOrder = activeOrder ?? visiblePromptOrder ?? null;
+
+  const coolingDownPendingCount =
+    freePendingOrders.length - visibleFreeOrders.length;
+
   const todayKey = getTodayColombiaDateKey();
   const dailySummary = computeDailyFinances(todayKey, [driver], orders)[0];
+  const commissionPct = Math.round(
+    (Number.isFinite(driver.commission_rate) ? driver.commission_rate : 0.2) *
+      100
+  );
+
+  const handleToggleAutoAccept = () => {
+    const next = !autoAccept;
+    autoAcceptRef.current = next;
+    setAutoAccept(next);
+    writeStoredAutoAccept(driver.id, next);
+
+    if (next) {
+      autoAcceptAttemptedRef.current.clear();
+      updatePresentedPrompt(null);
+      showToast(
+        'Autoaceptación activada: los próximos pedidos se asignarán automáticamente.'
+      );
+      evaluateDispatchFlow(ordersRef.current, activeOfferRef.current, Date.now());
+    } else {
+      showToast(
+        'Autoaceptación desactivada: tendrás 30s para Aceptar o Rechazar.'
+      );
+      evaluateDispatchFlow(ordersRef.current, activeOfferRef.current, Date.now());
+    }
+  };
 
   const handleRequestNativePermissions = async () => {
     setRequestingPerms(true);
@@ -486,6 +849,17 @@ export default function DriverHomePage() {
       }
     } finally {
       setRequestingPerms(false);
+    }
+  };
+
+  const handleManualRefresh = async () => {
+    if (refreshingData) return;
+    setRefreshingData(true);
+    try {
+      await Promise.all([refreshSession(), syncDriverOrdersAndOffers()]);
+      showToast('Estado y balance actualizados.');
+    } finally {
+      setRefreshingData(false);
     }
   };
 
@@ -540,19 +914,23 @@ export default function DriverHomePage() {
           lat: coords.lat,
           lng: coords.lng,
         });
+        driverRef.current = updated;
         setDriverSnapshot(updated);
         await tickNearestOffers();
-        await syncDriverOrdersAndOffers(driver.id);
+        await syncDriverOrdersAndOffers();
         showToast(
           coords.simulated
-            ? 'Conectado con mapa en vivo (GPS simulado activo).'
-            : 'Conectado con mapa y seguimiento GPS en vivo.'
+            ? 'Conectado con mapa en vivo (GPS simulado).'
+            : 'Conectado con seguimiento GPS en vivo.'
         );
       } else {
         void playConnectionTone(false);
+        updatePresentedPrompt(null);
+        setPendingStartOrderId(null);
         const updated = await setDriverOnline(driver.id, false);
+        driverRef.current = updated;
         setDriverSnapshot(updated);
-        showToast('Te desconectaste. No recibirás ofertas nuevas.');
+        showToast('Te desconectaste. No recibirás nuevos pedidos.');
       }
     } catch (err) {
       setCollisionAlert(
@@ -597,7 +975,7 @@ export default function DriverHomePage() {
       setDriverSnapshot(updated);
       showToast(
         coords.simulated
-          ? 'Ubicación actualizada (GPS simulado activo).'
+          ? 'Ubicación actualizada (GPS simulado).'
           : 'Ubicación GPS actualizada.'
       );
     } catch {
@@ -605,29 +983,30 @@ export default function DriverHomePage() {
     }
   };
 
-  const handleAcceptOrder = async (orderId: string) => {
-    if (busyOrderId) return;
-    setBusyOrderId(orderId);
+  const handleAcceptManualOffer = async (orderId: string) => {
+    if (busyOrderIdRef.current) return;
+    updateBusyOrderId(orderId);
     setCollisionAlert(null);
 
     try {
       await unlockAudioContext();
       const result = await acceptOrder(orderId, driver.id);
       if (!result.success) {
+        updatePresentedPrompt(null);
         setCollisionAlert(
           result.message || 'Este pedido ya fue tomado por otro repartidor'
         );
-        await syncDriverOrdersAndOffers(driver.id);
+        await syncDriverOrdersAndOffers();
         return;
       }
 
+      updatePresentedPrompt(null);
+      setPendingStartOrderId(null);
+      setActiveSheetCollapsed(false);
       void playStepSuccessTone();
-      setActiveTab('orders');
-      await Promise.all([
-        syncDriverOrdersAndOffers(driver.id),
-        refreshSession(),
-      ]);
-      showToast('¡Pedido asignado! Dirígete al punto de recogida.');
+      setActiveView('home');
+      await Promise.all([syncDriverOrdersAndOffers(), refreshSession()]);
+      showToast('¡Pedido aceptado! Dirígete al punto de recogida.');
     } catch (err) {
       setCollisionAlert(
         err instanceof Error
@@ -635,19 +1014,29 @@ export default function DriverHomePage() {
           : 'Este pedido ya fue tomado por otro repartidor'
       );
     } finally {
-      setBusyOrderId(null);
+      updateBusyOrderId(null);
     }
   };
 
-  const handleRejectOffer = async (offerId: string) => {
-    if (busyOrderId) return;
-    setBusyOrderId(offerId);
+  const handleRejectManualOffer = async (
+    orderId: string,
+    offerId: string | null
+  ) => {
+    if (busyOrderIdRef.current) return;
+    updateBusyOrderId(orderId);
     try {
-      await rejectOrderOffer(offerId, driver.id);
-      await syncDriverOrdersAndOffers(driver.id);
-      showToast('Oferta rechazada. Se pasó al siguiente repartidor cercano.');
+      const now = Date.now();
+      recordOrderCooldown(orderId, now + REJECT_COOLDOWN_MS);
+      updatePresentedPrompt(null);
+
+      if (offerId) {
+        await rejectOrderOffer(offerId, driver.id);
+      }
+
+      showToast('Pedido rechazado. No te volverá a salir por 3 minutos.');
+      await syncDriverOrdersAndOffers();
     } finally {
-      setBusyOrderId(null);
+      updateBusyOrderId(null);
     }
   };
 
@@ -658,8 +1047,8 @@ export default function DriverHomePage() {
     try {
       await updateOrderStatus(orderId, 'picked_up');
       void playStepSuccessTone();
-      await syncDriverOrdersAndOffers(driver.id);
-      showToast('¡Recogida confirmada! Ahora dirígete al punto de entrega.');
+      await syncDriverOrdersAndOffers();
+      showToast('¡Recogida confirmada! Ahora dirígete a entregar.');
     } catch (err) {
       setCollisionAlert(
         err instanceof Error
@@ -677,11 +1066,11 @@ export default function DriverHomePage() {
     setCollisionAlert(null);
     try {
       await updateOrderStatus(orderId, 'delivered');
+      setPendingStartOrderId(null);
+      setActiveSheetCollapsed(false);
       void playStepSuccessTone();
-      await syncDriverOrdersAndOffers(driver.id);
-      showToast(
-        '¡Pedido entregado con éxito! Ya estás libre para nuevos pedidos.'
-      );
+      await syncDriverOrdersAndOffers();
+      showToast('¡Pedido entregado! Ya estás libre para nuevos domicilios.');
     } catch (err) {
       setCollisionAlert(
         err instanceof Error
@@ -693,341 +1082,604 @@ export default function DriverHomePage() {
     }
   };
 
-  const availableBadgeCount =
-    freePendingOrders.length + (activeOffer ? 1 : 0);
+  const handleContainerTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
+    const touch = e.touches[0];
+    if (!touch) return;
+    swipeTouchStartRef.current = { x: touch.clientX, y: touch.clientY };
+  };
+
+  const handleContainerTouchEnd = (e: React.TouchEvent<HTMLDivElement>) => {
+    const start = swipeTouchStartRef.current;
+    swipeTouchStartRef.current = null;
+    if (!start || drawerOpen) return;
+    const touch = e.changedTouches[0];
+    if (!touch) return;
+
+    const dx = touch.clientX - start.x;
+    const dy = touch.clientY - start.y;
+    const isOnlineMap = driver.is_online && !isSuspended && activeView === 'home';
+
+    if (dx > 55 && Math.abs(dy) < 50) {
+      if (!isOnlineMap || start.x <= 52) {
+        setDrawerOpen(true);
+      }
+    }
+  };
+
+  const handleEdgeSwipeStart = (e: React.TouchEvent<HTMLDivElement>) => {
+    const touch = e.touches[0];
+    if (!touch) return;
+    swipeTouchStartRef.current = { x: touch.clientX, y: touch.clientY };
+  };
+
+  const handleEdgeSwipeEnd = (e: React.TouchEvent<HTMLDivElement>) => {
+    const start = swipeTouchStartRef.current;
+    swipeTouchStartRef.current = null;
+    if (!start || drawerOpen) return;
+    const touch = e.changedTouches[0];
+    if (!touch) return;
+    const dx = touch.clientX - start.x;
+    const dy = touch.clientY - start.y;
+    if (dx > 40 && Math.abs(dy) < 55) {
+      setDrawerOpen(true);
+    }
+  };
+
+  const currentDriverLat =
+    livePosition?.lat ??
+    (typeof driver.last_lat === 'number' ? driver.last_lat : null);
+  const currentDriverLng =
+    livePosition?.lng ??
+    (typeof driver.last_lng === 'number' ? driver.last_lng : null);
+
+  const promptRemainingSeconds = presentedPrompt
+    ? Math.max(0, Math.ceil((presentedPrompt.expiresAtMs - nowMs) / 1000))
+    : 30;
+  const promptTotalSeconds = presentedPrompt
+    ? Math.max(
+        1,
+        Math.round(
+          (presentedPrompt.expiresAtMs - presentedPrompt.startedAtMs) / 1000
+        )
+      )
+    : 30;
+
+  const mapBottomPaddingPx =
+    showAutoAssignedSheet || showManualOfferSheet
+      ? 475
+      : activeOrder && !activeSheetCollapsed
+        ? 530
+        : 145;
+
+  const isOnlineMapHome =
+    activeView === 'home' && driver.is_online && !isSuspended;
 
   return (
-    <div className="space-y-4">
-      {/* AVISO DE PERMISOS NATIVOS (SOLO EN APK ANDROID) */}
-      {appPerms &&
-        (appPerms.location !== 'granted' ||
-          appPerms.notifications !== 'granted') && (
-          <section className="rounded-3xl border-2 border-amber-400 bg-amber-50 p-4 shadow-xs space-y-2.5">
-            <div className="flex items-start gap-2.5">
-              <ShieldCheck className="mt-0.5 h-5 w-5 shrink-0 text-amber-800" />
-              <div className="min-w-0 flex-1">
-                <p className="text-xs font-black uppercase tracking-wider text-amber-900">
-                  Permisos necesarios en Android
-                </p>
-                <p className="mt-0.5 text-xs font-bold text-slate-800">
-                  Autoriza la ubicación GPS continua y las notificaciones para
-                  seguir tu ruta en el mapa y alertarte apenas llegue un pedido.
-                </p>
-              </div>
-            </div>
+    <div
+      className="relative flex h-full w-full flex-col overflow-hidden"
+      onTouchStart={handleContainerTouchStart}
+      onTouchEnd={handleContainerTouchEnd}
+    >
+      {/* Contenido principal según vista */}
+      {activeView === 'earnings' ? (
+        <div className="flex h-full flex-col bg-[#F8FAFC]">
+          <header className="flex h-16 shrink-0 items-center justify-between gap-2 border-b border-slate-200 bg-white px-4">
             <button
               type="button"
-              disabled={requestingPerms}
-              onClick={() => void handleRequestNativePermissions()}
-              className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-2xl bg-slate-900 px-4 py-2 text-xs font-black text-white hover:bg-slate-800 disabled:opacity-60 cursor-pointer"
+              onClick={() => setActiveView('home')}
+              className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs font-black text-slate-900 hover:bg-slate-100 cursor-pointer"
             >
-              <ShieldCheck className="h-4 w-4 text-emerald-400" />
-              <span>
-                {requestingPerms
-                  ? 'Solicitando permisos...'
-                  : 'Activar permisos de GPS y Alertas'}
-              </span>
+              <ArrowLeft className="h-4 w-4" />
+              <span>Volver</span>
             </button>
-          </section>
-        )}
-
-      {/* INTERRUPTOR PRINCIPAL DE CONEXIÓN O AVISO DE CUENTA SUSPENDIDA */}
-      {isSuspended ? (
-        <section
-          role="alert"
-          aria-label="Cuenta suspendida por la central"
-          className="rounded-3xl border-2 border-red-600 bg-red-50 p-5 shadow-md space-y-2.5 text-red-950"
-        >
-          <div className="flex items-start gap-3">
-            <span className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl bg-red-600 text-white">
-              <ShieldOff className="h-6 w-6" />
-            </span>
-            <div>
-              <p className="text-xs font-black uppercase tracking-wider text-red-700">
-                Acceso restringido
-              </p>
-              <h2 className="text-lg font-black leading-tight text-red-950 sm:text-xl">
-                CUENTA SUSPENDIDA POR LA CENTRAL
-              </h2>
-              <p className="mt-1 text-sm font-bold text-red-900">
-                No puedes recibir ni aceptar nuevos domicilios hasta ponerte al
-                día y que la central habilite nuevamente tu servicio.
-              </p>
-              <p className="mt-1.5 text-xs font-extrabold text-red-800">
-                Puedes revisar tus entregas y comisión pendiente en la pestaña{' '}
-                <strong>Mis Ganancias de Hoy</strong>.
-              </p>
-            </div>
+            <h1 className="truncate text-base font-black text-slate-950">
+              Mis Ganancias de Hoy
+            </h1>
+            <button
+              type="button"
+              onClick={() => setDrawerOpen(true)}
+              aria-label="Abrir menú"
+              className="inline-flex h-10 w-10 items-center justify-center rounded-xl border border-slate-200 bg-slate-50 text-slate-900 hover:bg-slate-100 cursor-pointer"
+            >
+              <Menu className="h-5 w-5" />
+            </button>
+          </header>
+          <div className="flex-1 overflow-y-auto px-4 py-4">
+            <DriverEarningsView driver={driver} orders={orders} />
           </div>
-        </section>
-      ) : (
-        <section
-          aria-label="Control de conexión y ubicación GPS"
-          className="rounded-3xl border-2 border-slate-300 bg-white p-3.5 shadow-sm space-y-3"
-        >
-          <button
-            type="button"
-            role="switch"
-            aria-checked={driver.is_online}
-            disabled={togglingOnline}
-            onClick={() => void handleToggleConnection()}
-            className={`flex min-h-[76px] w-full items-center justify-between gap-3 rounded-2xl border-2 px-4 py-3.5 text-left shadow-md transition active:scale-[0.99] disabled:opacity-70 cursor-pointer ${
-              driver.is_online
-                ? 'border-emerald-800 bg-emerald-600 text-white hover:bg-emerald-700'
-                : 'border-slate-900 bg-slate-200 text-slate-950 hover:bg-slate-300'
-            }`}
-          >
-            <div className="flex min-w-0 items-center gap-3">
-              <span
-                className={`flex h-12 w-12 shrink-0 items-center justify-center rounded-xl ${
-                  driver.is_online
-                    ? 'bg-white text-emerald-700'
-                    : 'bg-slate-900 text-white'
-                }`}
-              >
-                <Power className="h-7 w-7 stroke-[2.5]" />
-              </span>
+        </div>
+      ) : activeView === 'profile' ? (
+        <div className="flex h-full flex-col bg-[#F8FAFC]">
+          <header className="flex h-16 shrink-0 items-center justify-between gap-2 border-b border-slate-200 bg-white px-4">
+            <button
+              type="button"
+              onClick={() => setActiveView('home')}
+              className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 text-xs font-black text-slate-900 hover:bg-slate-100 cursor-pointer"
+            >
+              <ArrowLeft className="h-4 w-4" />
+              <span>Volver</span>
+            </button>
+            <h1 className="truncate text-base font-black text-slate-950">
+              Mi Perfil
+            </h1>
+            <button
+              type="button"
+              onClick={() => setDrawerOpen(true)}
+              aria-label="Abrir menú"
+              className="inline-flex h-10 w-10 items-center justify-center rounded-xl border border-slate-200 bg-slate-50 text-slate-900 hover:bg-slate-100 cursor-pointer"
+            >
+              <Menu className="h-5 w-5" />
+            </button>
+          </header>
 
-              <div className="min-w-0">
-                <p className="text-lg font-black leading-tight tracking-tight sm:text-xl">
-                  {driver.is_online
-                    ? activeOrder
-                      ? 'CONECTADO (En servicio)'
-                      : 'CONECTADO (Disponible)'
-                    : 'DESCONECTADO'}
-                </p>
-                <p
-                  className={`mt-0.5 text-xs font-extrabold ${
-                    driver.is_online ? 'text-emerald-100' : 'text-slate-700'
+          <div className="flex-1 overflow-y-auto px-4 py-5 space-y-4">
+            <section className="rounded-3xl border border-slate-200 bg-white p-5 shadow-xs space-y-4">
+              <div className="flex items-center gap-3.5">
+                <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl bg-slate-950 text-lg font-black text-emerald-400">
+                  <Bike className="h-7 w-7" />
+                </div>
+                <div className="min-w-0">
+                  <h2 className="truncate text-lg font-black text-slate-950">
+                    {driver.full_name}
+                  </h2>
+                  <div className="mt-1 flex flex-wrap items-center gap-2">
+                    {driver.vehicle_plate && (
+                      <span className="rounded-md bg-amber-300 px-2 py-0.5 text-xs font-black text-slate-950">
+                        {driver.vehicle_plate}
+                      </span>
+                    )}
+                    <span
+                      className={`rounded-full px-2.5 py-0.5 text-xs font-black ${
+                        isSuspended
+                          ? 'bg-red-100 text-red-800'
+                          : 'bg-emerald-100 text-emerald-800'
+                      }`}
+                    >
+                      {isSuspended ? 'Cuenta suspendida' : 'Cuenta habilitada'}
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              <div className="divide-y divide-slate-100 rounded-2xl border border-slate-200 bg-slate-50 px-3.5 text-sm">
+                <div className="flex items-center justify-between py-2.5">
+                  <span className="inline-flex items-center gap-2 font-bold text-slate-600">
+                    <Phone className="h-4 w-4 text-slate-500" />
+                    Teléfono
+                  </span>
+                  <span className="font-black text-slate-950">
+                    {driver.phone || 'Sin registrar'}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between py-2.5">
+                  <span className="inline-flex items-center gap-2 font-bold text-slate-600">
+                    <Mail className="h-4 w-4 text-slate-500" />
+                    Correo
+                  </span>
+                  <span className="truncate max-w-[190px] font-black text-slate-950">
+                    {driver.email || '—'}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between py-2.5">
+                  <span className="inline-flex items-center gap-2 font-bold text-slate-600">
+                    <Wallet className="h-4 w-4 text-slate-500" />
+                    Comisión central
+                  </span>
+                  <span className="font-black text-slate-950">
+                    {commissionPct}%
+                  </span>
+                </div>
+                <div className="flex items-center justify-between py-2.5">
+                  <span className="inline-flex items-center gap-2 font-bold text-slate-600">
+                    <MapPin className="h-4 w-4 text-slate-500" />
+                    Último GPS
+                  </span>
+                  <span className="font-black text-slate-950">
+                    {driver.last_location_at
+                      ? formatColombiaTime(driver.last_location_at)
+                      : 'Sin señal aún'}
+                  </span>
+                </div>
+              </div>
+
+              <div className="space-y-2.5 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setShowPasswordModal(true)}
+                  className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-2xl bg-slate-950 px-4 text-sm font-black text-white hover:bg-slate-800 cursor-pointer"
+                >
+                  <KeyRound className="h-4 w-4 text-emerald-400" />
+                  <span>Cambiar contraseña</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setActiveView('earnings')}
+                  className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-2xl border border-slate-300 bg-white px-4 text-sm font-black text-slate-900 hover:bg-slate-50 cursor-pointer"
+                >
+                  <Wallet className="h-4 w-4 text-emerald-700" />
+                  <span>Ver ganancias de hoy</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setActiveView('home')}
+                  className="flex min-h-[44px] w-full items-center justify-center rounded-2xl text-xs font-black text-slate-600 hover:text-slate-900 cursor-pointer"
+                >
+                  Volver al inicio
+                </button>
+              </div>
+            </section>
+          </div>
+        </div>
+      ) : !isOnlineMapHome ? (
+        /* VISTA DESCONECTADO / SUSPENDIDO */
+        <DriverOfflineHome
+          driver={driver}
+          isSuspended={isSuspended}
+          togglingOnline={togglingOnline}
+          refreshing={refreshingData}
+          dailySummary={dailySummary}
+          autoAccept={autoAccept}
+          appPerms={appPerms}
+          requestingPerms={requestingPerms}
+          onOpenMenu={() => setDrawerOpen(true)}
+          onRefresh={() => void handleManualRefresh()}
+          onToggleConnection={() => void handleToggleConnection()}
+          onToggleAutoAccept={handleToggleAutoAccept}
+          onOpenEarnings={() => setActiveView('earnings')}
+          onOpenChangePassword={() => setShowPasswordModal(true)}
+          onRequestNativePermissions={() =>
+            void handleRequestNativePermissions()
+          }
+        />
+      ) : (
+        /* VISTA CONECTADO EN PANTALLA COMPLETA SOBRE EL MAPA */
+        <div className="relative h-full w-full overflow-hidden">
+          {/* Mapa a pantalla completa */}
+          <div className="absolute inset-0">
+            <DriverLiveMap
+              driver={driver}
+              livePosition={livePosition}
+              focusOrder={focusOrder}
+              pendingOrders={visibleFreeOrders}
+              allOrders={orders}
+              bottomPaddingPx={mapBottomPaddingPx}
+              controlsBottomPx={148}
+              hideControls={
+                showAutoAssignedSheet ||
+                showManualOfferSheet ||
+                Boolean(activeOrder && !activeSheetCollapsed)
+              }
+            />
+          </div>
+
+          {/* Franja táctil en borde izquierdo para deslizar hacia la derecha sin bloquear arrastre del mapa */}
+          <div
+            aria-hidden="true"
+            className="absolute inset-y-0 left-0 z-20 w-7 touch-pan-y"
+            onTouchStart={handleEdgeSwipeStart}
+            onTouchEnd={handleEdgeSwipeEnd}
+          />
+
+          {/* Barra superior flotante */}
+          <div className="pointer-events-none absolute inset-x-3 top-3 z-20 flex items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={() => setDrawerOpen(true)}
+              aria-label="Abrir menú"
+              className="pointer-events-auto flex h-11 w-11 shrink-0 items-center justify-center rounded-full border border-slate-200 bg-white/95 text-slate-950 shadow-lg backdrop-blur-xs transition active:scale-95 hover:bg-white cursor-pointer"
+            >
+              <Menu className="h-5 w-5" />
+            </button>
+
+            <div className="pointer-events-auto flex min-w-0 items-center gap-1.5 rounded-full border border-slate-800/80 bg-slate-950/90 px-3 py-1.5 text-xs font-black text-white shadow-lg backdrop-blur-xs">
+              <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-400 animate-pulse" />
+              <span className="truncate">
+                {activeOrder
+                  ? `En servicio ${activeOrder.order_code}`
+                  : `Conectado${driver.vehicle_plate ? ` · ${driver.vehicle_plate}` : ''}`}
+              </span>
+            </div>
+
+            <button
+              type="button"
+              role="switch"
+              aria-checked={true}
+              aria-label="Desconectarme"
+              disabled={togglingOnline}
+              onClick={() => void handleToggleConnection()}
+              className="pointer-events-auto relative inline-flex h-10 w-[68px] shrink-0 items-center rounded-full border-2 border-white bg-emerald-600 p-1 shadow-lg transition hover:bg-emerald-700 active:scale-95 disabled:opacity-60 cursor-pointer"
+            >
+              <span className="inline-block h-7 w-7 translate-x-7 transform rounded-full bg-white shadow-sm" />
+            </button>
+          </div>
+
+          {/* Aviso de permisos nativos si faltan en APK estando online */}
+          {appPerms &&
+            (appPerms.location !== 'granted' ||
+              appPerms.notifications !== 'granted') && (
+              <div className="absolute inset-x-3 top-16 z-20 rounded-2xl border border-amber-400 bg-amber-50/95 p-3 shadow-md backdrop-blur-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-xs font-black text-amber-950">
+                    <ShieldCheck className="h-4 w-4 shrink-0 text-amber-700" />
+                    <span>Activa permisos de GPS/Alertas en Android</span>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={requestingPerms}
+                    onClick={() => void handleRequestNativePermissions()}
+                    className="shrink-0 rounded-xl bg-slate-900 px-2.5 py-1.5 text-[11px] font-black text-white cursor-pointer"
+                  >
+                    Autorizar
+                  </button>
+                </div>
+              </div>
+            )}
+
+          {/* Alertas flotantes (colisión atómica o toast) */}
+          {(collisionAlert || feedbackToast) && (
+            <div className="pointer-events-none absolute inset-x-3 top-16 z-30 space-y-2">
+              {collisionAlert && (
+                <div
+                  role="alert"
+                  className="pointer-events-auto flex items-start justify-between gap-2 rounded-2xl border-2 border-red-600 bg-red-50/98 px-3.5 py-3 text-red-950 shadow-xl"
+                >
+                  <div className="flex items-start gap-2">
+                    <AlertCircle className="mt-0.5 h-5 w-5 shrink-0 text-red-600" />
+                    <p className="text-xs font-black leading-snug">
+                      {collisionAlert}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setCollisionAlert(null)}
+                    aria-label="Cerrar alerta"
+                    className="rounded-lg p-0.5 text-red-700 hover:bg-red-100 cursor-pointer"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+              )}
+
+              {feedbackToast && (
+                <div
+                  role="status"
+                  className="pointer-events-auto flex items-center justify-between gap-2 rounded-2xl border border-emerald-600 bg-white/95 px-3.5 py-2.5 text-xs font-black text-slate-900 shadow-lg backdrop-blur-xs"
+                >
+                  <div className="flex items-center gap-2">
+                    <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
+                    <span>{feedbackToast}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setFeedbackToast(null)}
+                    aria-label="Cerrar aviso"
+                    className="rounded-lg p-0.5 text-slate-500 hover:bg-slate-100 cursor-pointer"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* CAPA INFERIOR SOBRE EL MAPA */}
+          <div className="absolute inset-x-0 bottom-0 z-20">
+            {showAutoAssignedSheet && activeOrder ? (
+              <IncomingOrderSheet
+                mode="auto_assigned"
+                order={activeOrder}
+                driverLat={currentDriverLat}
+                driverLng={currentDriverLng}
+                onStart={() => setPendingStartOrderId(null)}
+              />
+            ) : activeOrder ? (
+              <div className="rounded-t-[28px] border-t border-slate-200 bg-white shadow-[0_-12px_36px_rgba(15,23,42,0.22)]">
+                {/* Barra para alternar entre ver ruta o detalles del pedido */}
+                <div className="flex items-center justify-between gap-2 border-b border-slate-200 px-4 py-3">
+                  <div className="min-w-0">
+                    <p className="text-[11px] font-black uppercase tracking-wider text-emerald-700">
+                      Pedido {activeOrder.order_code} ·{' '}
+                      {activeOrder.status === 'accepted'
+                        ? 'Ir a Recoger'
+                        : 'Ir a Entregar'}
+                    </p>
+                    <p className="truncate text-sm font-black text-slate-950">
+                      {activeOrder.status === 'accepted'
+                        ? activeOrder.pickup_address
+                        : activeOrder.delivery_address}
+                    </p>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => setActiveSheetCollapsed((prev) => !prev)}
+                    className="inline-flex shrink-0 items-center gap-1 rounded-full border border-slate-300 bg-slate-100 px-3 py-1.5 text-xs font-black text-slate-900 hover:bg-slate-200 cursor-pointer"
+                  >
+                    {activeSheetCollapsed ? (
+                      <>
+                        <ChevronUp className="h-4 w-4" />
+                        <span>Ver pedido</span>
+                      </>
+                    ) : (
+                      <>
+                        <ChevronDown className="h-4 w-4" />
+                        <span>Ver mapa</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+
+                {!activeSheetCollapsed && (
+                  <div className="max-h-[60dvh] overflow-y-auto px-4 pt-3 pb-4">
+                    <ActiveOrderView
+                      order={activeOrder}
+                      actionLoading={statusUpdating}
+                      onMarkPickedUp={handleMarkPickedUp}
+                      onMarkDelivered={handleMarkDelivered}
+                    />
+                  </div>
+                )}
+              </div>
+            ) : showManualOfferSheet && visiblePromptOrder && presentedPrompt ? (
+              <IncomingOrderSheet
+                mode="manual_offer"
+                order={visiblePromptOrder}
+                driverLat={currentDriverLat}
+                driverLng={currentDriverLng}
+                isNearestOffer={Boolean(presentedPrompt.offerId)}
+                remainingSeconds={promptRemainingSeconds}
+                totalSeconds={promptTotalSeconds}
+                busy={busyOrderId === visiblePromptOrder.id}
+                onAccept={() =>
+                  void handleAcceptManualOffer(visiblePromptOrder.id)
+                }
+                onReject={() =>
+                  void handleRejectManualOffer(
+                    visiblePromptOrder.id,
+                    presentedPrompt.offerId
+                  )
+                }
+              />
+            ) : (
+              /* DOCK INFERIOR IDLE SIN PEDIDOS */
+              <section
+                aria-label="Estado de autoaceptación y búsqueda de pedidos"
+                className="w-full overflow-hidden rounded-t-[24px] border-t border-slate-200 bg-white shadow-[0_-8px_28px_rgba(15,23,42,0.14)]"
+              >
+                {/* Franja superior: Autoaceptación + Info + Switch */}
+                <div
+                  className={`border-b px-4 py-2.5 transition-colors ${
+                    autoAccept
+                      ? 'border-emerald-200 bg-emerald-50'
+                      : 'border-slate-200 bg-slate-100'
                   }`}
                 >
-                  {togglingOnline
-                    ? 'Actualizando estado...'
-                    : driver.is_online
-                      ? 'Toca para desconectarte al terminar turno'
-                      : 'Toca aquí para conectarte y ver tu mapa en vivo'}
-                </p>
-              </div>
-            </div>
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex min-w-0 items-center gap-2">
+                      <Zap
+                        className={`h-4 w-4 shrink-0 ${
+                          autoAccept ? 'text-emerald-700' : 'text-slate-600'
+                        }`}
+                      />
+                      <span
+                        className={`truncate text-sm font-black ${
+                          autoAccept ? 'text-emerald-950' : 'text-slate-900'
+                        }`}
+                      >
+                        {autoAccept
+                          ? 'Autoaceptación activa'
+                          : 'Aceptación manual (30s)'}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setShowAutoAcceptInfo((prev) => !prev)}
+                        aria-label="Información sobre autoaceptación"
+                        className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-slate-600 hover:bg-white/70 cursor-pointer"
+                      >
+                        <Info className="h-4 w-4" />
+                      </button>
+                    </div>
 
-            {/* Píldora visual del switch */}
-            <span
-              className={`relative inline-flex h-9 w-16 shrink-0 items-center rounded-full border-2 p-1 transition-colors ${
-                driver.is_online
-                  ? 'border-white/80 bg-emerald-900'
-                  : 'border-slate-700 bg-slate-400'
-              }`}
-            >
-              <span
-                className={`inline-block h-6 w-6 transform rounded-full bg-white shadow-sm transition-transform ${
-                  driver.is_online ? 'translate-x-7' : 'translate-x-0'
-                }`}
-              />
-            </span>
-          </button>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={autoAccept}
+                      aria-label="Cambiar autoaceptación"
+                      onClick={handleToggleAutoAccept}
+                      className={`relative inline-flex h-7 w-12 shrink-0 items-center rounded-full border transition-colors cursor-pointer ${
+                        autoAccept
+                          ? 'border-emerald-700 bg-emerald-600'
+                          : 'border-slate-400 bg-slate-300'
+                      }`}
+                    >
+                      <span
+                        className={`inline-block h-5 w-5 transform rounded-full bg-white shadow-xs transition-transform ${
+                          autoAccept ? 'translate-x-6' : 'translate-x-0.5'
+                        }`}
+                      />
+                    </button>
+                  </div>
 
-          {/* Barra de Estado GPS continuo */}
-          <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-            <button
-              type="button"
-              onClick={() => void handleManualGpsRefresh()}
-              title="Actualizar ubicación GPS ahora"
-              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-300 bg-slate-50 px-3 py-1.5 text-xs font-extrabold text-slate-800 transition hover:bg-slate-100 cursor-pointer"
-            >
-              {driver.is_online ? (
-                <>
-                  <Radio className="h-3.5 w-3.5 text-emerald-600" />
-                  <span>
-                    {gpsMode === 'real'
-                      ? 'GPS en vivo · Siguiendo'
-                      : 'GPS simulado en vivo'}
-                  </span>
-                  {driver.last_location_at && (
-                    <span className="text-slate-500">
-                      · {formatColombiaTime(driver.last_location_at)}
-                    </span>
+                  {showAutoAcceptInfo && (
+                    <p className="mt-1.5 text-xs font-bold leading-snug text-slate-700">
+                      Cuando está activa, los pedidos cercanos o libres se
+                      asignan automáticamente. Si la apagas, tendrás 30s para
+                      aceptar o rechazar (y si rechazas, se ocultan 3 min).
+                    </p>
                   )}
-                </>
-              ) : (
-                <>
-                  <LocateFixed className="h-3.5 w-3.5 text-slate-500" />
-                  <span>GPS en pausa</span>
-                </>
-              )}
-            </button>
-          </div>
-        </section>
-      )}
+                </div>
 
-      {/* MAPA EN VIVO ESTILO RAPPI CUANDO EL REPARTIDOR ESTÁ CONECTADO */}
-      {driver.is_online && !isSuspended && activeTab === 'orders' && (
-        <DriverLiveMap
-          driver={driver}
-          livePosition={livePosition}
-          activeOrder={activeOrder}
-          pendingOrders={freePendingOrders}
-          allOrders={orders}
-        />
-      )}
+                {/* Franja inferior: búsqueda en Valledupar + GPS + Ganancias hoy */}
+                <div className="flex items-center justify-between gap-2 bg-white px-4 pt-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    <div className="flex items-center gap-1.5">
+                      <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-500 animate-pulse" />
+                      <p className="truncate text-xs font-black text-slate-900">
+                        {coolingDownPendingCount > 0
+                          ? `${coolingDownPendingCount} en pausa (3 min)`
+                          : 'Buscando domicilios...'}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void handleManualGpsRefresh()}
+                      className="inline-flex items-center gap-1 text-[11px] font-bold text-slate-500 hover:text-slate-800 cursor-pointer"
+                    >
+                      {gpsMode === 'real' ? (
+                        <Radio className="h-3 w-3 text-emerald-600" />
+                      ) : (
+                        <LocateFixed className="h-3 w-3 text-amber-600" />
+                      )}
+                      <span>
+                        {gpsMode === 'real'
+                          ? 'GPS en vivo'
+                          : 'GPS simulado'}
+                        {driver.last_location_at
+                          ? ` · ${formatColombiaTime(driver.last_location_at)}`
+                          : ''}
+                      </span>
+                    </button>
+                  </div>
 
-      {/* ALERTA DE COLISIÓN ATÓMICA ("Este pedido ya fue tomado por otro repartidor") */}
-      {collisionAlert && (
-        <div
-          role="alert"
-          className="flex items-start justify-between gap-3 rounded-2xl border-2 border-red-600 bg-red-50 p-4 text-red-950 shadow-md"
-        >
-          <div className="flex items-start gap-2.5">
-            <AlertCircle className="mt-0.5 h-6 w-6 shrink-0 text-red-600" />
-            <div>
-              <p className="text-xs font-black uppercase tracking-wider text-red-800">
-                Aviso de Despacho
-              </p>
-              <p className="mt-0.5 text-base font-black leading-snug text-red-950">
-                {collisionAlert}
-              </p>
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={() => setCollisionAlert(null)}
-            aria-label="Cerrar alerta"
-            className="rounded-lg p-1 text-red-800 hover:bg-red-100 cursor-pointer"
-          >
-            <X className="h-5 w-5" />
-          </button>
-        </div>
-      )}
-
-      {/* Notificación positiva de acciones */}
-      {feedbackToast && (
-        <div
-          role="status"
-          className="flex items-center justify-between gap-2 rounded-2xl border-2 border-emerald-600 bg-emerald-50 px-4 py-3 text-sm font-extrabold text-emerald-950 shadow-xs"
-        >
-          <div className="flex items-center gap-2">
-            <CheckCircle2 className="h-5 w-5 shrink-0 text-emerald-700" />
-            <span>{feedbackToast}</span>
-          </div>
-          <button
-            type="button"
-            onClick={() => setFeedbackToast(null)}
-            aria-label="Cerrar mensaje"
-            className="rounded-lg p-1 text-emerald-800 hover:bg-emerald-100 cursor-pointer"
-          >
-            <X className="h-4 w-4" />
-          </button>
-        </div>
-      )}
-
-      {/* CONTENIDO SEGÚN PESTAÑA ACTIVA */}
-      {activeTab === 'orders' ? (
-        activeOrder ? (
-          <ActiveOrderView
-            order={activeOrder}
-            actionLoading={statusUpdating}
-            onMarkPickedUp={handleMarkPickedUp}
-            onMarkDelivered={handleMarkDelivered}
-          />
-        ) : isSuspended ? (
-          <div className="rounded-3xl border-2 border-dashed border-red-300 bg-white p-6 text-center space-y-2 shadow-xs">
-            <p className="text-base font-black text-red-950">
-              No hay pedidos visibles mientras tu cuenta esté pausada
-            </p>
-            <p className="text-xs font-bold text-slate-600">
-              En cuanto la central vuelva a habilitar tu perfil, aquí verás los
-              domicilios disponibles en tiempo real.
-            </p>
-          </div>
-        ) : (
-          <AvailableOrdersView
-            driver={driver}
-            activeOffer={activeOffer}
-            freeOrders={freePendingOrders}
-            nowMs={nowMs}
-            busyOrderId={busyOrderId}
-            togglingOnline={togglingOnline}
-            onGoOnline={handleToggleConnection}
-            onAcceptOrder={handleAcceptOrder}
-            onRejectOffer={handleRejectOffer}
-          />
-        )
-      ) : (
-        <DriverEarningsView driver={driver} orders={orders} />
-      )}
-
-      {/* NAVEGACIÓN INFERIOR MÓVIL ("Pedidos" y "Mis Ganancias de Hoy") */}
-      <nav
-        aria-label="Navegación principal del repartidor"
-        className="fixed inset-x-0 bottom-0 z-30 border-t-2 border-slate-300 bg-white/98 shadow-[0_-4px_16px_rgba(15,23,42,0.08)] backdrop-blur-xs"
-      >
-        <div className="mx-auto grid max-w-lg grid-cols-2 gap-2 px-3 py-2">
-          <button
-            type="button"
-            onClick={() => setActiveTab('orders')}
-            aria-current={activeTab === 'orders' ? 'page' : undefined}
-            className={`flex min-h-[60px] flex-col items-center justify-center rounded-2xl px-3 py-2 text-center transition cursor-pointer ${
-              activeTab === 'orders'
-                ? 'bg-slate-900 text-white shadow-sm'
-                : 'bg-slate-100 text-slate-800 hover:bg-slate-200'
-            }`}
-          >
-            <div className="flex items-center gap-1.5">
-              <ClipboardList
-                className={`h-5 w-5 ${
-                  activeTab === 'orders' ? 'text-emerald-400' : 'text-slate-700'
-                }`}
-              />
-              <span className="text-sm font-black">Pedidos</span>
-              {activeOrder ? (
-                <span className="rounded-full bg-emerald-500 px-2 py-0.5 text-[10px] font-black uppercase text-slate-950">
-                  Activo
-                </span>
-              ) : (
-                !isSuspended &&
-                driver.is_online &&
-                availableBadgeCount > 0 && (
-                  <span className="rounded-full bg-emerald-600 px-2 py-0.5 text-xs font-black text-white">
-                    {availableBadgeCount}
-                  </span>
-                )
-              )}
-            </div>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setActiveTab('earnings')}
-            aria-current={activeTab === 'earnings' ? 'page' : undefined}
-            className={`flex min-h-[60px] flex-col items-center justify-center rounded-2xl px-3 py-2 text-center transition cursor-pointer ${
-              activeTab === 'earnings'
-                ? 'bg-slate-900 text-white shadow-sm'
-                : 'bg-slate-100 text-slate-800 hover:bg-slate-200'
-            }`}
-          >
-            <div className="flex items-center gap-1.5">
-              <Wallet
-                className={`h-5 w-5 ${
-                  activeTab === 'earnings'
-                    ? 'text-emerald-400'
-                    : 'text-emerald-700'
-                }`}
-              />
-              <span className="text-sm font-black">Mis Ganancias de Hoy</span>
-            </div>
-            {dailySummary && dailySummary.driver_net_earnings > 0 && (
-              <span
-                className={`mt-0.5 text-[11px] font-extrabold ${
-                  activeTab === 'earnings'
-                    ? 'text-emerald-300'
-                    : 'text-emerald-800'
-                }`}
-              >
-                {formatCOP(dailySummary.driver_net_earnings)} neto
-              </span>
+                  <button
+                    type="button"
+                    onClick={() => setActiveView('earnings')}
+                    className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-black text-emerald-900 hover:bg-emerald-100 cursor-pointer"
+                  >
+                    <Wallet className="h-3.5 w-3.5 text-emerald-700" />
+                    <span>
+                      Hoy: {formatCOP(dailySummary?.driver_net_earnings ?? 0)}
+                    </span>
+                  </button>
+                </div>
+              </section>
             )}
-          </button>
+          </div>
         </div>
-      </nav>
+      )}
+
+      {/* Menú lateral deslizable */}
+      <DriverSideDrawer
+        open={drawerOpen}
+        onClose={() => setDrawerOpen(false)}
+        driver={driver}
+        todayNetEarnings={dailySummary?.driver_net_earnings ?? 0}
+        todayDeliveredCount={dailySummary?.delivered_count ?? 0}
+        activeView={activeView}
+        onSelectView={setActiveView}
+        autoAccept={autoAccept}
+        onToggleAutoAccept={handleToggleAutoAccept}
+        onOpenChangePassword={() => setShowPasswordModal(true)}
+        onLogout={() => void logoutDriver()}
+      />
+
+      {/* Modal de cambio de contraseña */}
+      <ChangePasswordModal
+        open={showPasswordModal}
+        onClose={() => setShowPasswordModal(false)}
+      />
     </div>
   );
 }

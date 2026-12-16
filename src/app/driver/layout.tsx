@@ -1,15 +1,13 @@
 'use client';
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import {
   ArrowRight,
   Bike,
   Building2,
-  KeyRound,
   LogIn,
-  LogOut,
   ShieldAlert,
   Users,
 } from 'lucide-react';
@@ -18,7 +16,6 @@ import {
   useDriverSession,
 } from '@/components/driver/DriverSessionContext';
 import { unlockAudioContext } from '@/components/driver/alertSound';
-import { ChangePasswordModal } from '@/components/driver/ChangePasswordModal';
 
 function DriverLayoutShell({ children }: { children: React.ReactNode }) {
   const router = useRouter();
@@ -30,9 +27,7 @@ function DriverLayoutShell({ children }: { children: React.ReactNode }) {
     loadingSession,
     switchingDriver,
     activateDemoDriver,
-    logoutDriver,
   } = useDriverSession();
-  const [showPasswordModal, setShowPasswordModal] = useState(false);
 
   useEffect(() => {
     if (!demoMode && !loadingSession && !currentProfile) {
@@ -160,7 +155,7 @@ function DriverLayoutShell({ children }: { children: React.ReactNode }) {
 
   return (
     <div
-      className="min-h-screen bg-[#F8FAFC] text-[#0F172A]"
+      className="flex h-[100dvh] flex-col overflow-hidden bg-[#F8FAFC] text-[#0F172A]"
       onPointerDown={() => {
         // Desbloquea AudioContext de forma transparente al primer toque en la pantalla móvil
         void unlockAudioContext();
@@ -168,8 +163,8 @@ function DriverLayoutShell({ children }: { children: React.ReactNode }) {
     >
       {/* Barra superior discreta de Modo Demo para cambiar de repartidor en 1 clic */}
       {demoMode && (
-        <div className="border-b border-slate-800 bg-slate-900 text-white">
-          <div className="mx-auto flex max-w-lg flex-wrap items-center justify-between gap-2 px-3 py-2">
+        <div className="shrink-0 border-b border-slate-800 bg-slate-900 text-white">
+          <div className="mx-auto flex max-w-lg flex-wrap items-center justify-between gap-2 px-3 py-1.5">
             <div className="flex min-w-0 flex-1 items-center gap-2">
               <span className="inline-flex shrink-0 items-center gap-1 rounded-md bg-emerald-500 px-2 py-0.5 text-[11px] font-black uppercase text-slate-950">
                 <Users className="h-3 w-3" />
@@ -186,7 +181,7 @@ function DriverLayoutShell({ children }: { children: React.ReactNode }) {
                 onChange={(e) => {
                   void activateDemoDriver(e.target.value);
                 }}
-                className="min-w-0 flex-1 truncate rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-xs font-extrabold text-white focus:border-emerald-400"
+                className="min-w-0 flex-1 truncate rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1 text-xs font-extrabold text-white focus:border-emerald-400"
               >
                 {demoDrivers.map((d) => (
                   <option key={d.id} value={d.id}>
@@ -199,7 +194,7 @@ function DriverLayoutShell({ children }: { children: React.ReactNode }) {
 
             <Link
               href="/admin"
-              className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-xs font-extrabold text-slate-200 transition hover:bg-slate-700"
+              className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1 text-xs font-extrabold text-slate-200 transition hover:bg-slate-700"
             >
               <Building2 className="h-3.5 w-3.5 text-emerald-400" />
               <span>Central</span>
@@ -208,60 +203,9 @@ function DriverLayoutShell({ children }: { children: React.ReactNode }) {
         </div>
       )}
 
-      {/* Cabecera compacta PWA del repartidor */}
-      <header className="sticky top-0 z-20 border-b-2 border-slate-200 bg-white/95 backdrop-blur-xs">
-        <div className="mx-auto flex max-w-lg items-center justify-between gap-2 px-4 py-3">
-          <div className="flex min-w-0 items-center gap-2.5">
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-emerald-600 text-white shadow-xs">
-              <Bike className="h-5 w-5" />
-            </div>
-            <div className="min-w-0">
-              <div className="flex items-center gap-2">
-                <h1 className="truncate text-base font-black text-slate-950">
-                  {driver.full_name}
-                </h1>
-                {driver.vehicle_plate && (
-                  <span className="shrink-0 rounded-md border border-amber-500 bg-amber-300 px-1.5 py-0.5 text-xs font-black tracking-tight text-slate-950">
-                    {driver.vehicle_plate}
-                  </span>
-                )}
-              </div>
-              <p className="text-xs font-bold text-slate-600">
-                Repartidor · Comisión {Math.round(driver.commission_rate * 100)}
-                %
-              </p>
-            </div>
-          </div>
-
-          <div className="flex shrink-0 items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => setShowPasswordModal(true)}
-              aria-label="Cambiar contraseña"
-              className="inline-flex min-h-[38px] items-center gap-1 rounded-xl border border-slate-300 bg-slate-50 px-2.5 py-1.5 text-xs font-extrabold text-slate-800 transition hover:bg-slate-100 cursor-pointer"
-            >
-              <KeyRound className="h-3.5 w-3.5 text-[#059669]" />
-              <span>Clave</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => void logoutDriver()}
-              aria-label="Cerrar sesión"
-              title="Cerrar sesión"
-              className="inline-flex min-h-[38px] items-center justify-center rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 text-slate-700 transition hover:bg-red-50 hover:text-red-700 cursor-pointer"
-            >
-              <LogOut className="h-4 w-4" />
-            </button>
-          </div>
-        </div>
-      </header>
-
-      <main className="mx-auto max-w-lg px-4 pt-4 pb-28">{children}</main>
-
-      <ChangePasswordModal
-        open={showPasswordModal}
-        onClose={() => setShowPasswordModal(false)}
-      />
+      <div className="relative mx-auto flex min-h-0 w-full max-w-lg flex-1 flex-col overflow-hidden bg-[#F8FAFC] sm:border-x sm:border-slate-200 sm:shadow-xl">
+        {children}
+      </div>
     </div>
   );
 }
