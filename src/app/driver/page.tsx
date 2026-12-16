@@ -694,7 +694,7 @@ function DriverHomeWorkspace({
     const soundInterval = window.setInterval(() => {
       if (!active) return;
       syncSoundConfig();
-    }, 10_000);
+    }, 30_000);
 
     const handleVisibilityOrFocus = () => {
       if (!active) return;

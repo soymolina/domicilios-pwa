@@ -1609,6 +1609,18 @@ export async function getAlertSoundConfig(): Promise<AlertSoundConfig> {
   }
 
   try {
+    if (cached) {
+      const { data: meta, error: metaError } = await supabase
+        .from('app_settings')
+        .select('updated_at')
+        .eq('key', 'driver_alert_sound')
+        .maybeSingle();
+
+      if (!metaError && meta && meta.updated_at === cached.updated_at) {
+        return cached;
+      }
+    }
+
     const { data, error } = await supabase
       .from('app_settings')
       .select('value, updated_at')
