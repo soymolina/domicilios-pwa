@@ -55,8 +55,14 @@ import {
 import { DEFAULT_CITY_CENTER, haversineDistanceKm } from '@/lib/geo';
 import {
   evaluateDriverStepGate,
+  formatDistanceMeters,
+  GEOFENCE_RADIUS_METERS,
   type DriverGateBlockReason,
 } from '@/lib/orderIntegrity';
+import {
+  formatRouteEta,
+  type StreetRouteSummary,
+} from '@/lib/streetRouting';
 import {
   formatCOP,
   formatColombiaTime,
@@ -457,9 +463,12 @@ function DriverHomeWorkspace({
     blockReason: DriverGateBlockReason | 'server_rejected';
     title: string;
     message: string;
+    compactMessage: string;
   } | null>(null);
   const [refreshingPopupGps, setRefreshingPopupGps] = useState<boolean>(false);
   const [measuredSheetHeight, setMeasuredSheetHeight] = useState<number>(0);
+  const [activeRouteSummary, setActiveRouteSummary] =
+    useState<StreetRouteSummary | null>(null);
 
   const [inactivityConfig, setInactivityConfig] =
     useState<InactivityDisconnectConfig>(DEFAULT_INACTIVITY_CONFIG);
@@ -1092,6 +1101,25 @@ function DriverHomeWorkspace({
         setLivePosition(pos);
         setGpsMode(pos.simulated ? 'simulated' : 'real');
 
+        setStepBlockedPopup((prev) => {
+          if (!prev) return null;
+          const ord = ordersRef.current.find((o) => o.id === prev.orderId);
+          if (!ord || (ord.status !== 'accepted' && ord.status !== 'picked_up')) {
+            return null;
+          }
+          const expectedTarget =
+            ord.status === 'accepted' ? 'picked_up' : 'delivered';
+          if (prev.targetStatus !== expectedTarget) return null;
+          const gate = evaluateDriverStepGate(ord, prev.targetStatus, {
+            driverLat: pos.lat,
+            driverLng: pos.lng,
+            gpsSimulated: pos.simulated,
+            nowMs: Date.now(),
+            allowSimulatedGps: isDemoMode(),
+          });
+          return gate.allowed ? null : prev;
+        });
+
         const prev = lastRemotePushRef.current;
         const elapsed = prev ? pos.timestampMs - prev.atMs : Infinity;
         const movedKm = prev
@@ -1691,25 +1719,41 @@ function DriverHomeWorkspace({
     orderId: string,
     targetStatus: 'picked_up' | 'delivered',
     blockReason: DriverGateBlockReason | 'server_rejected',
-    message: string
+    message: string,
+    meta?: { distanceMeters?: number | null; remainingSeconds?: number }
   ) => {
     let title = 'Aún no puedes confirmar';
+    let compactMessage = message;
+
     if (blockReason === 'out_of_geofence') {
       title =
         targetStatus === 'picked_up'
           ? 'Estás lejos del punto de recogida'
           : 'Estás lejos del punto de entrega';
+      const dist = meta?.distanceMeters;
+      compactMessage =
+        typeof dist === 'number' && Number.isFinite(dist)
+          ? `A ${formatDistanceMeters(dist)} · acércate a < ${GEOFENCE_RADIUS_METERS} m`
+          : `Acércate a menos de ${GEOFENCE_RADIUS_METERS} m`;
     } else if (blockReason === 'gps_required' || blockReason === 'gps_checking') {
       title = 'Activa tu GPS real';
+      compactMessage = 'Activa tu GPS para confirmar';
     } else if (blockReason === 'too_fast') {
       title = 'Espera unos segundos';
+      const waitSec =
+        typeof meta?.remainingSeconds === 'number' && meta.remainingSeconds > 0
+          ? meta.remainingSeconds
+          : 1;
+      compactMessage = `Espera ${waitSec}s para confirmar`;
     }
+
     return {
       orderId,
       targetStatus,
       blockReason,
       title,
       message,
+      compactMessage,
     };
   };
 
@@ -1773,7 +1817,11 @@ function DriverHomeWorkspace({
             popup.orderId,
             popup.targetStatus,
             gate.blockReason || 'server_rejected',
-            gate.message
+            gate.message,
+            {
+              distanceMeters: gate.distanceMeters,
+              remainingSeconds: gate.remainingSeconds,
+            }
           )
         );
       }
@@ -1803,7 +1851,11 @@ function DriverHomeWorkspace({
               orderId,
               'picked_up',
               gate.blockReason || 'server_rejected',
-              gate.message
+              gate.message,
+              {
+                distanceMeters: gate.distanceMeters,
+                remainingSeconds: gate.remainingSeconds,
+              }
             )
           );
           return;
@@ -1855,7 +1907,11 @@ function DriverHomeWorkspace({
               orderId,
               'delivered',
               gate.blockReason || 'server_rejected',
-              gate.message
+              gate.message,
+              {
+                distanceMeters: gate.distanceMeters,
+                remainingSeconds: gate.remainingSeconds,
+              }
             )
           );
           return;
@@ -1971,8 +2027,27 @@ function DriverHomeWorkspace({
       ? measuredSheetHeight + 16
       : fallbackBottomPaddingPx;
 
+  const visibleRouteSummary = focusOrder ? activeRouteSummary : null;
+
+  const activeStepNotice =
+    stepBlockedPopup &&
+    activeOrder &&
+    stepBlockedPopup.orderId === activeOrder.id &&
+    stepBlockedPopup.targetStatus ===
+      (activeOrder.status === 'accepted' ? 'picked_up' : 'delivered')
+      ? stepBlockedPopup
+      : null;
+
   const isOnlineMapHome =
     activeView === 'home' && driver.is_online && !isSuspended;
+
+  useEffect(() => {
+    if (!stepBlockedPopup || refreshingPopupGps) return;
+    const timer = window.setTimeout(() => {
+      setStepBlockedPopup(null);
+    }, 8000);
+    return () => window.clearTimeout(timer);
+  }, [stepBlockedPopup, refreshingPopupGps]);
 
   useEffect(() => {
     if (!isOnlineMapHome) return;
@@ -2201,6 +2276,7 @@ function DriverHomeWorkspace({
                 showManualOfferSheet ||
                 Boolean(activeOrder && !activeSheetCollapsed)
               }
+              onRouteSummaryChange={setActiveRouteSummary}
             />
           </div>
 
@@ -2227,7 +2303,11 @@ function DriverHomeWorkspace({
               <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-400 animate-pulse" />
               <span className="truncate">
                 {activeOrder
-                  ? `En servicio ${activeOrder.order_code}`
+                  ? `En servicio ${activeOrder.order_code}${
+                      visibleRouteSummary
+                        ? ` · ${formatRouteEta(visibleRouteSummary.durationSeconds)}`
+                        : ''
+                    }`
                   : `Conectado${driver.vehicle_plate ? ` · ${driver.vehicle_plate}` : ''}`}
               </span>
             </div>
@@ -2322,6 +2402,7 @@ function DriverHomeWorkspace({
                 order={activeOrder}
                 driverLat={currentDriverLat}
                 driverLng={currentDriverLng}
+                routeSummary={visibleRouteSummary}
                 onStart={() => {
                   stopNewOrderAlertLoop();
                   void playStepSuccessTone();
@@ -2372,9 +2453,52 @@ function DriverHomeWorkspace({
                         order={activeOrder}
                         driverLat={currentDriverLat}
                         driverLng={currentDriverLng}
+                        routeSummary={visibleRouteSummary}
                       />
                     </div>
                     <div className="border-t border-slate-200 bg-white px-4 pt-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
+                      {activeStepNotice && (
+                        <div
+                          role="status"
+                          className="mb-2 flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-700"
+                        >
+                          <div className="flex min-w-0 items-center gap-2">
+                            {activeStepNotice.blockReason === 'too_fast' ? (
+                              <Clock className="h-3.5 w-3.5 shrink-0 text-sky-600" />
+                            ) : (
+                              <LocateFixed className="h-3.5 w-3.5 shrink-0 text-amber-600" />
+                            )}
+                            <span className="font-bold leading-snug">
+                              {activeStepNotice.compactMessage}
+                            </span>
+                          </div>
+                          <div className="flex shrink-0 items-center gap-1">
+                            {activeStepNotice.blockReason !== 'too_fast' && (
+                              <button
+                                type="button"
+                                disabled={refreshingPopupGps}
+                                onClick={() => void handleRefreshGpsFromPopup()}
+                                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-extrabold text-slate-800 hover:bg-slate-100 disabled:opacity-60 cursor-pointer"
+                              >
+                                <RefreshCw
+                                  className={`h-3 w-3 ${
+                                    refreshingPopupGps ? 'animate-spin' : ''
+                                  }`}
+                                />
+                                <span>GPS</span>
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => setStepBlockedPopup(null)}
+                              aria-label="Cerrar aviso de ubicación"
+                              className="inline-flex h-6 w-6 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-200/70 hover:text-slate-700 cursor-pointer"
+                            >
+                              <X className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      )}
                       <SlideToConfirm
                         key={`${activeOrder.id}-${activeOrder.status}`}
                         variant={
@@ -2410,6 +2534,7 @@ function DriverHomeWorkspace({
                 order={visiblePromptOrder}
                 driverLat={currentDriverLat}
                 driverLng={currentDriverLng}
+                routeSummary={visibleRouteSummary}
                 isNearestOffer={Boolean(presentedPrompt.offerId)}
                 remainingSeconds={promptRemainingSeconds}
                 totalSeconds={promptTotalSeconds}
@@ -2563,76 +2688,6 @@ function DriverHomeWorkspace({
         open={showPasswordModal}
         onClose={() => setShowPasswordModal(false)}
       />
-
-      {/* Pop-up emergente cuando el repartidor desliza lejos o antes de tiempo */}
-      {stepBlockedPopup && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="step-blocked-popup-title"
-          onClick={() => setStepBlockedPopup(null)}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-5 backdrop-blur-[2px]"
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-sm rounded-3xl border border-slate-200 bg-white p-5 text-center shadow-2xl space-y-4"
-          >
-            <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-full bg-amber-100 text-amber-700">
-              {stepBlockedPopup.blockReason === 'too_fast' ? (
-                <Clock className="h-7 w-7 text-sky-700" />
-              ) : (
-                <LocateFixed className="h-7 w-7 text-amber-700" />
-              )}
-            </div>
-
-            <div className="space-y-1.5">
-              <h3
-                id="step-blocked-popup-title"
-                className="text-lg font-black text-slate-950"
-              >
-                {stepBlockedPopup.title}
-              </h3>
-              <p className="text-sm font-bold leading-relaxed text-slate-700">
-                {stepBlockedPopup.message}
-              </p>
-              <p className="pt-1 text-xs font-semibold text-slate-500">
-                Si ya estás en el sitio y tu GPS falla, actualiza tu GPS o
-                avisa a la central.
-              </p>
-            </div>
-
-            <div className="flex flex-col gap-2 pt-1">
-              {stepBlockedPopup.blockReason !== 'too_fast' && (
-                <button
-                  type="button"
-                  disabled={refreshingPopupGps}
-                  onClick={() => void handleRefreshGpsFromPopup()}
-                  className="inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-2xl border-2 border-slate-300 bg-slate-50 px-4 py-2.5 text-sm font-black text-slate-900 hover:bg-slate-100 active:scale-[0.98] disabled:opacity-60 cursor-pointer"
-                >
-                  <RefreshCw
-                    className={`h-4 w-4 ${
-                      refreshingPopupGps ? 'animate-spin' : ''
-                    }`}
-                  />
-                  <span>
-                    {refreshingPopupGps
-                      ? 'Actualizando GPS...'
-                      : 'Actualizar GPS'}
-                  </span>
-                </button>
-              )}
-
-              <button
-                type="button"
-                onClick={() => setStepBlockedPopup(null)}
-                className="inline-flex min-h-[50px] w-full items-center justify-center rounded-2xl bg-slate-950 px-4 py-3 text-base font-black text-white shadow-sm hover:bg-slate-800 active:scale-[0.98] cursor-pointer"
-              >
-                Entendido
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 }

@@ -29,11 +29,22 @@ import {
   writeStoredMapTheme,
 } from '@/lib/mapConfig';
 import type { LivePosition } from '@/lib/nativeBridge';
+import { haversineDistanceMeters } from '@/lib/orderIntegrity';
+import {
+  fetchStreetRoute,
+  type StreetRouteData,
+  type StreetRouteSummary,
+} from '@/lib/streetRouting';
 
 ensureMapLibreWorker();
 
 const DRIVER_ROUTE_SOURCE_ID = 'nexa-driver-route-source';
-const DRIVER_ROUTE_LAYER_ID = 'nexa-driver-route-layer';
+const DRIVER_ROUTE_HALO_LAYER_ID = 'nexa-driver-route-halo';
+const DRIVER_ROUTE_CASING_LAYER_ID = 'nexa-driver-route-casing';
+const DRIVER_ROUTE_CORE_LAYER_ID = 'nexa-driver-route-core';
+const DRIVER_ROUTE_FALLBACK_LAYER_ID = 'nexa-driver-route-fallback';
+const DRIVER_ROUTE_ARROWS_LAYER_ID = 'nexa-driver-route-arrows';
+const ROUTE_CHEVRON_ICON_ID = 'nexa-route-chevron';
 
 export type DriverRouteStage = 'preview' | 'to_pickup' | 'to_delivery';
 
@@ -47,6 +58,7 @@ interface DriverLiveMapProps {
   bottomPaddingPx?: number;
   controlsBottomPx?: number;
   hideControls?: boolean;
+  onRouteSummaryChange?: (summary: StreetRouteSummary | null) => void;
 }
 
 function createSvgIcon(
@@ -174,15 +186,46 @@ function createPendingFeePill(label: string): HTMLDivElement {
   return el;
 }
 
-function syncDriverRouteLayer(
-  map: MapLibreMap,
+function ensureRouteChevronImage(map: MapLibreMap): void {
+  if (typeof document === 'undefined') return;
+  try {
+    if (map.hasImage(ROUTE_CHEVRON_ICON_ID)) return;
+    const canvas = document.createElement('canvas');
+    canvas.width = 16;
+    canvas.height = 16;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.clearRect(0, 0, 16, 16);
+    ctx.strokeStyle = '#FFFFFF';
+    ctx.lineWidth = 2.6;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.beginPath();
+    ctx.moveTo(5, 3);
+    ctx.lineTo(11, 8);
+    ctx.lineTo(5, 13);
+    ctx.stroke();
+    const imageData = ctx.getImageData(0, 0, 16, 16);
+    map.addImage(
+      ROUTE_CHEVRON_ICON_ID,
+      {
+        width: imageData.width,
+        height: imageData.height,
+        data: imageData.data,
+      },
+      { pixelRatio: 2 }
+    );
+  } catch {
+    // Ignorar errores transitorios si el canvas o estilo aún no está listo
+  }
+}
+
+function computeWaypointsForOrder(
   focusOrder: Order | null,
   driverPos: { lat: number; lng: number } | null,
-  routeStage: DriverRouteStage,
-  isNight: boolean,
-  forceStyleReady = false
-): void {
-  if (!forceStyleReady && !map.isStyleLoaded()) return;
+  routeStage: DriverRouteStage
+): [number, number][] {
+  if (!focusOrder) return [];
 
   const hasDriver = Boolean(
     driverPos &&
@@ -190,67 +233,108 @@ function syncDriverRouteLayer(
       Number.isFinite(driverPos.lng)
   );
   const hasPickup =
-    focusOrder &&
     typeof focusOrder.pickup_lat === 'number' &&
     Number.isFinite(focusOrder.pickup_lat) &&
     typeof focusOrder.pickup_lng === 'number' &&
     Number.isFinite(focusOrder.pickup_lng);
   const hasDelivery =
-    focusOrder &&
     typeof focusOrder.delivery_lat === 'number' &&
     Number.isFinite(focusOrder.delivery_lat) &&
     typeof focusOrder.delivery_lng === 'number' &&
     Number.isFinite(focusOrder.delivery_lng);
 
-  const coordinates: [number, number][] = [];
-  if (focusOrder) {
-    if (routeStage === 'to_pickup') {
-      if (hasDriver && hasPickup && driverPos) {
-        coordinates.push([driverPos.lng, driverPos.lat]);
-        coordinates.push([
-          focusOrder.pickup_lng as number,
-          focusOrder.pickup_lat as number,
-        ]);
-      }
-    } else if (routeStage === 'to_delivery') {
-      if (hasDriver && hasDelivery && driverPos) {
-        coordinates.push([driverPos.lng, driverPos.lat]);
-        coordinates.push([
-          focusOrder.delivery_lng as number,
-          focusOrder.delivery_lat as number,
-        ]);
-      }
-    } else if (hasPickup && hasDelivery) {
-      if (hasDriver && driverPos) {
-        coordinates.push([driverPos.lng, driverPos.lat]);
-      }
-      coordinates.push([
+  const waypoints: [number, number][] = [];
+  if (routeStage === 'to_pickup') {
+    if (hasDriver && hasPickup && driverPos) {
+      waypoints.push([driverPos.lng, driverPos.lat]);
+      waypoints.push([
         focusOrder.pickup_lng as number,
         focusOrder.pickup_lat as number,
       ]);
-      coordinates.push([
+    }
+  } else if (routeStage === 'to_delivery') {
+    if (hasDriver && hasDelivery && driverPos) {
+      waypoints.push([driverPos.lng, driverPos.lat]);
+      waypoints.push([
         focusOrder.delivery_lng as number,
         focusOrder.delivery_lat as number,
       ]);
     }
+  } else if (hasPickup && hasDelivery) {
+    if (hasDriver && driverPos) {
+      waypoints.push([driverPos.lng, driverPos.lat]);
+    }
+    waypoints.push([
+      focusOrder.pickup_lng as number,
+      focusOrder.pickup_lat as number,
+    ]);
+    waypoints.push([
+      focusOrder.delivery_lng as number,
+      focusOrder.delivery_lat as number,
+    ]);
   }
+  return waypoints;
+}
 
-  const lineColor = isNight ? '#34D399' : '#0F172A';
+function syncDriverRouteLayer(
+  map: MapLibreMap,
+  focusOrder: Order | null,
+  driverPos: { lat: number; lng: number } | null,
+  routeStage: DriverRouteStage,
+  streetRouteData: StreetRouteData | null,
+  isNight: boolean,
+  forceStyleReady = false
+): void {
+  if (!forceStyleReady && !map.isStyleLoaded()) return;
+
+  const fallbackCoords = computeWaypointsForOrder(
+    focusOrder,
+    driverPos,
+    routeStage
+  );
+
+  const hasValidStreet = Boolean(
+    streetRouteData &&
+      streetRouteData.isStreetRoute &&
+      Array.isArray(streetRouteData.coordinates) &&
+      streetRouteData.coordinates.length >= 2
+  );
+  const coordinates = hasValidStreet
+    ? (streetRouteData as StreetRouteData).coordinates
+    : fallbackCoords;
+  const hasCoords = coordinates.length >= 2;
+  const isStreetRoute = hasCoords && hasValidStreet;
+  const isPreview = routeStage === 'preview';
+
+  const haloColor = isNight
+    ? 'rgba(56, 189, 248, 0.24)'
+    : 'rgba(37, 99, 235, 0.22)';
+  const casingColor = isNight ? '#0F172A' : '#FFFFFF';
+  const coreColor = isNight
+    ? isPreview
+      ? '#60A5FA'
+      : '#38BDF8'
+    : isPreview
+      ? '#1D4ED8'
+      : '#2563EB';
+  const coreWidth = isPreview ? 5 : 5.5;
+
+  ensureRouteChevronImage(map);
+
   const data = {
     type: 'FeatureCollection' as const,
-    features:
-      coordinates.length >= 2
-        ? [
-            {
-              type: 'Feature' as const,
-              properties: {},
-              geometry: {
-                type: 'LineString' as const,
-                coordinates,
-              },
+    features: hasCoords
+      ? [
+          {
+            type: 'Feature' as const,
+            properties: {},
+            geometry: {
+              type: 'LineString' as const,
+              coordinates,
             },
-          ]
-        : [],
+          },
+        ]
+      : [],
   };
 
   const existing = map.getSource(DRIVER_ROUTE_SOURCE_ID) as
@@ -258,13 +342,67 @@ function syncDriverRouteLayer(
     | undefined;
   if (existing) {
     existing.setData(data);
-    if (map.getLayer(DRIVER_ROUTE_LAYER_ID)) {
-      map.setPaintProperty(DRIVER_ROUTE_LAYER_ID, 'line-color', lineColor);
+
+    const anyVis = hasCoords ? 'visible' : 'none';
+    const streetVis = isStreetRoute ? 'visible' : 'none';
+    const directVis = hasCoords && !isStreetRoute ? 'visible' : 'none';
+
+    if (map.getLayer(DRIVER_ROUTE_HALO_LAYER_ID)) {
+      map.setLayoutProperty(DRIVER_ROUTE_HALO_LAYER_ID, 'visibility', anyVis);
+      map.setPaintProperty(
+        DRIVER_ROUTE_HALO_LAYER_ID,
+        'line-color',
+        haloColor
+      );
+    }
+    if (map.getLayer(DRIVER_ROUTE_CASING_LAYER_ID)) {
+      map.setLayoutProperty(DRIVER_ROUTE_CASING_LAYER_ID, 'visibility', anyVis);
+      map.setPaintProperty(
+        DRIVER_ROUTE_CASING_LAYER_ID,
+        'line-color',
+        casingColor
+      );
+    }
+    if (map.getLayer(DRIVER_ROUTE_CORE_LAYER_ID)) {
+      map.setLayoutProperty(
+        DRIVER_ROUTE_CORE_LAYER_ID,
+        'visibility',
+        streetVis
+      );
+      map.setPaintProperty(
+        DRIVER_ROUTE_CORE_LAYER_ID,
+        'line-color',
+        coreColor
+      );
+      map.setPaintProperty(
+        DRIVER_ROUTE_CORE_LAYER_ID,
+        'line-width',
+        coreWidth
+      );
+    }
+    if (map.getLayer(DRIVER_ROUTE_FALLBACK_LAYER_ID)) {
+      map.setLayoutProperty(
+        DRIVER_ROUTE_FALLBACK_LAYER_ID,
+        'visibility',
+        directVis
+      );
+      map.setPaintProperty(
+        DRIVER_ROUTE_FALLBACK_LAYER_ID,
+        'line-color',
+        coreColor
+      );
+    }
+    if (map.getLayer(DRIVER_ROUTE_ARROWS_LAYER_ID)) {
+      map.setLayoutProperty(
+        DRIVER_ROUTE_ARROWS_LAYER_ID,
+        'visibility',
+        streetVis
+      );
     }
     return;
   }
 
-  if (coordinates.length < 2) return;
+  if (!hasCoords) return;
 
   map.addSource(DRIVER_ROUTE_SOURCE_ID, {
     type: 'geojson',
@@ -272,17 +410,81 @@ function syncDriverRouteLayer(
   });
 
   map.addLayer({
-    id: DRIVER_ROUTE_LAYER_ID,
+    id: DRIVER_ROUTE_HALO_LAYER_ID,
     type: 'line',
     source: DRIVER_ROUTE_SOURCE_ID,
     layout: {
       'line-join': 'round',
       'line-cap': 'round',
+      visibility: hasCoords ? 'visible' : 'none',
     },
     paint: {
-      'line-color': lineColor,
+      'line-color': haloColor,
+      'line-width': 13,
+      'line-blur': 2,
+    },
+  });
+
+  map.addLayer({
+    id: DRIVER_ROUTE_CASING_LAYER_ID,
+    type: 'line',
+    source: DRIVER_ROUTE_SOURCE_ID,
+    layout: {
+      'line-join': 'round',
+      'line-cap': 'round',
+      visibility: hasCoords ? 'visible' : 'none',
+    },
+    paint: {
+      'line-color': casingColor,
+      'line-width': 9,
+    },
+  });
+
+  map.addLayer({
+    id: DRIVER_ROUTE_CORE_LAYER_ID,
+    type: 'line',
+    source: DRIVER_ROUTE_SOURCE_ID,
+    layout: {
+      'line-join': 'round',
+      'line-cap': 'round',
+      visibility: isStreetRoute ? 'visible' : 'none',
+    },
+    paint: {
+      'line-color': coreColor,
+      'line-width': coreWidth,
+    },
+  });
+
+  map.addLayer({
+    id: DRIVER_ROUTE_FALLBACK_LAYER_ID,
+    type: 'line',
+    source: DRIVER_ROUTE_SOURCE_ID,
+    layout: {
+      'line-join': 'round',
+      'line-cap': 'round',
+      visibility: !isStreetRoute ? 'visible' : 'none',
+    },
+    paint: {
+      'line-color': coreColor,
       'line-width': 4,
+      'line-opacity': 0.75,
       'line-dasharray': [2, 1.6],
+    },
+  });
+
+  map.addLayer({
+    id: DRIVER_ROUTE_ARROWS_LAYER_ID,
+    type: 'symbol',
+    source: DRIVER_ROUTE_SOURCE_ID,
+    layout: {
+      'symbol-placement': 'line',
+      'symbol-spacing': 58,
+      'icon-image': ROUTE_CHEVRON_ICON_ID,
+      'icon-size': 0.72,
+      'icon-allow-overlap': true,
+      'icon-ignore-placement': true,
+      'icon-rotation-alignment': 'map',
+      visibility: isStreetRoute ? 'visible' : 'none',
     },
   });
 }
@@ -316,10 +518,17 @@ export default function DriverLiveMap({
   bottomPaddingPx = 140,
   controlsBottomPx = 148,
   hideControls = false,
+  onRouteSummaryChange,
 }: DriverLiveMapProps) {
   const [mapTheme, setMapTheme] = useState<MapTheme>(() => readStoredMapTheme());
   const [showHeatmap, setShowHeatmap] = useState(false);
   const [following, setFollowing] = useState(true);
+  const [activeStreetRoute, setActiveStreetRoute] = useState<{
+    orderId: string;
+    stage: DriverRouteStage;
+    targetKey: string;
+    data: StreetRouteData;
+  } | null>(null);
 
   const wrapperRef = useRef<HTMLDivElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -329,6 +538,15 @@ export default function DriverLiveMap({
   const appliedThemeRef = useRef<MapTheme>(mapTheme);
   const styleReadyRef = useRef(false);
   const lastFittedKeyRef = useRef<string | null>(null);
+  const routeAbortRef = useRef<AbortController | null>(null);
+  const routeFetchMetaRef = useRef<{
+    orderId: string;
+    stage: DriverRouteStage;
+    targetKey: string;
+    originLat: number;
+    originLng: number;
+    fetchedAtMs: number;
+  } | null>(null);
 
   const mapThemeRef = useRef(mapTheme);
   const showHeatmapRef = useRef(showHeatmap);
@@ -336,6 +554,7 @@ export default function DriverLiveMap({
   const routeStageRef = useRef<DriverRouteStage>(routeStage);
   const allOrdersRef = useRef(allOrders);
   const followingRef = useRef(following);
+  const onRouteSummaryChangeRef = useRef(onRouteSummaryChange);
 
   const currentCenter = useMemo(() => {
     if (livePosition) {
@@ -367,6 +586,30 @@ export default function DriverLiveMap({
   const currentCenterRef = useRef(currentCenter);
   const initialCenterRef = useRef(currentCenter);
 
+  const focusOrderId = focusOrder?.id ?? null;
+  const focusTargetKey = focusOrder
+    ? `${focusOrder.pickup_lat ?? ''},${focusOrder.pickup_lng ?? ''}|${
+        focusOrder.delivery_lat ?? ''
+      },${focusOrder.delivery_lng ?? ''}`
+    : '';
+
+  const matchingStreetRoute = useMemo(() => {
+    if (
+      !focusOrderId ||
+      !activeStreetRoute ||
+      activeStreetRoute.orderId !== focusOrderId ||
+      activeStreetRoute.stage !== routeStage ||
+      activeStreetRoute.targetKey !== focusTargetKey
+    ) {
+      return null;
+    }
+    return activeStreetRoute.data;
+  }, [activeStreetRoute, focusOrderId, routeStage, focusTargetKey]);
+
+  const matchingStreetRouteRef = useRef<StreetRouteData | null>(
+    matchingStreetRoute
+  );
+
   useEffect(() => {
     mapThemeRef.current = mapTheme;
   }, [mapTheme]);
@@ -388,6 +631,107 @@ export default function DriverLiveMap({
   useEffect(() => {
     currentCenterRef.current = currentCenter;
   }, [currentCenter]);
+  useEffect(() => {
+    matchingStreetRouteRef.current = matchingStreetRoute;
+  }, [matchingStreetRoute]);
+  useEffect(() => {
+    onRouteSummaryChangeRef.current = onRouteSummaryChange;
+  }, [onRouteSummaryChange]);
+
+  useEffect(() => {
+    return () => {
+      routeAbortRef.current?.abort();
+      routeAbortRef.current = null;
+      routeFetchMetaRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    onRouteSummaryChangeRef.current?.(
+      matchingStreetRoute
+        ? {
+            distanceMeters: matchingStreetRoute.distanceMeters,
+            durationSeconds: matchingStreetRoute.durationSeconds,
+            isStreetRoute: matchingStreetRoute.isStreetRoute,
+          }
+        : null
+    );
+  }, [matchingStreetRoute]);
+
+  // Consulta de ruta real por calles según pedido, etapa y avance GPS del domiciliario
+  useEffect(() => {
+    if (!focusOrder || !focusOrderId) {
+      routeAbortRef.current?.abort();
+      routeAbortRef.current = null;
+      routeFetchMetaRef.current = null;
+      return;
+    }
+
+    const waypoints = computeWaypointsForOrder(
+      focusOrder,
+      currentCenter,
+      routeStage
+    );
+    if (waypoints.length < 2) {
+      routeAbortRef.current?.abort();
+      routeAbortRef.current = null;
+      routeFetchMetaRef.current = null;
+      return;
+    }
+
+    const prevMeta = routeFetchMetaRef.current;
+    const isSameLeg = Boolean(
+      prevMeta &&
+        prevMeta.orderId === focusOrderId &&
+        prevMeta.stage === routeStage &&
+        prevMeta.targetKey === focusTargetKey
+    );
+
+    if (isSameLeg && prevMeta) {
+      const movedMeters = haversineDistanceMeters(
+        prevMeta.originLat,
+        prevMeta.originLng,
+        currentCenter.lat,
+        currentCenter.lng
+      );
+      const elapsedMs = Date.now() - prevMeta.fetchedAtMs;
+      if (movedMeters < 35 || elapsedMs < 4000) {
+        return;
+      }
+    }
+
+    routeAbortRef.current?.abort();
+    const controller = new AbortController();
+    routeAbortRef.current = controller;
+    routeFetchMetaRef.current = {
+      orderId: focusOrderId,
+      stage: routeStage,
+      targetKey: focusTargetKey,
+      originLat: currentCenter.lat,
+      originLng: currentCenter.lng,
+      fetchedAtMs: Date.now(),
+    };
+
+    void fetchStreetRoute(waypoints, controller.signal)
+      .then((routeData) => {
+        if (controller.signal.aborted) return;
+        setActiveStreetRoute({
+          orderId: focusOrderId,
+          stage: routeStage,
+          targetKey: focusTargetKey,
+          data: routeData,
+        });
+      })
+      .catch(() => {
+        // Ignorar abortos o fallos transitorios (el mapa mantiene fallback directo)
+      });
+  }, [
+    focusOrder,
+    focusOrderId,
+    focusTargetKey,
+    routeStage,
+    currentCenter,
+  ]);
 
   // Inicialización única del mapa MapLibre GL
   useEffect(() => {
@@ -424,6 +768,7 @@ export default function DriverLiveMap({
           focusOrderRef.current,
           currentCenterRef.current,
           routeStageRef.current,
+          matchingStreetRouteRef.current,
           mapThemeRef.current === 'night',
           true
         );
@@ -585,6 +930,7 @@ export default function DriverLiveMap({
         focusOrder,
         currentCenter,
         routeStage,
+        matchingStreetRoute,
         mapTheme === 'night',
         styleReadyRef.current
       );
@@ -599,10 +945,12 @@ export default function DriverLiveMap({
       // Se sincronizará automáticamente al disparar style.load
     }
 
-    // Encuadre automático de la ruta encima de la hoja inferior cuando cambia focusOrder, etapa o bottomPaddingPx
+    // Encuadre automático de la ruta encima de la hoja inferior cuando cambia focusOrder, etapa, trazado o bottomPaddingPx
     const paddedBucket = Math.round(bottomPaddingPx / 8) * 8;
     const fitKey = focusOrder
-      ? `${focusOrder.id}:${routeStage}:${paddedBucket}`
+      ? `${focusOrder.id}:${routeStage}:${
+          matchingStreetRoute?.isStreetRoute ? 'road' : 'direct'
+        }:${paddedBucket}`
       : null;
     if (!focusOrder) {
       lastFittedKeyRef.current = null;
@@ -639,6 +987,16 @@ export default function DriverLiveMap({
         pointCount += 1;
       }
 
+      if (
+        pointCount >= 2 &&
+        matchingStreetRoute?.isStreetRoute &&
+        matchingStreetRoute.coordinates.length >= 2
+      ) {
+        for (const [lng, lat] of matchingStreetRoute.coordinates) {
+          bounds.extend([lng, lat]);
+        }
+      }
+
       if (pointCount >= 2) {
         const containerHeight = wrapperRef.current?.clientHeight || 760;
         try {
@@ -657,6 +1015,7 @@ export default function DriverLiveMap({
   }, [
     focusOrder,
     routeStage,
+    matchingStreetRoute,
     pendingOrders,
     allOrders,
     showHeatmap,
@@ -692,6 +1051,15 @@ export default function DriverLiveMap({
       ) {
         bounds.extend([focusOrder.delivery_lng, focusOrder.delivery_lat]);
         points += 1;
+      }
+      if (
+        points >= 2 &&
+        matchingStreetRoute?.isStreetRoute &&
+        matchingStreetRoute.coordinates.length >= 2
+      ) {
+        for (const [lng, lat] of matchingStreetRoute.coordinates) {
+          bounds.extend([lng, lat]);
+        }
       }
       if (points >= 2) {
         map.fitBounds(bounds, {

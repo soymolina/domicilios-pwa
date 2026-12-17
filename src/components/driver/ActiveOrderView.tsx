@@ -22,11 +22,17 @@ import {
   formatColombiaTime,
 } from '@/lib/format';
 import { haversineDistanceKm } from '@/lib/geo';
+import {
+  formatRouteDistance,
+  formatRouteEta,
+  type StreetRouteSummary,
+} from '@/lib/streetRouting';
 
 interface ActiveOrderViewProps {
   order: Order;
   driverLat?: number | null;
   driverLng?: number | null;
+  routeSummary?: StreetRouteSummary | null;
 }
 
 function getPaymentMethodBadge(method: PaymentMethod): {
@@ -56,6 +62,7 @@ export function ActiveOrderView({
   order,
   driverLat = null,
   driverLng = null,
+  routeSummary = null,
 }: ActiveOrderViewProps) {
   const isStepPickup = order.status === 'accepted';
   const paymentBadge = getPaymentMethodBadge(order.payment_method);
@@ -186,10 +193,21 @@ export function ActiveOrderView({
                 {formatCOP(order.delivery_fee)}
               </p>
             </div>
-            {legDistanceLabel && (
-              <span className="rounded-xl border border-slate-300 bg-white px-2.5 py-1 text-xs font-bold text-slate-700">
-                {legDistanceLabel}
+            {routeSummary ? (
+              <span className="inline-flex items-center gap-1.5 rounded-xl border border-blue-200 bg-blue-50 px-2.5 py-1 text-xs font-extrabold text-blue-950">
+                <Navigation className="h-3.5 w-3.5 shrink-0 text-blue-600" />
+                <span>
+                  {isStepPickup ? 'A recogida' : 'A entrega'}:{' '}
+                  {formatRouteDistance(routeSummary.distanceMeters)} ·{' '}
+                  {formatRouteEta(routeSummary.durationSeconds)}
+                </span>
               </span>
+            ) : (
+              legDistanceLabel && (
+                <span className="rounded-xl border border-slate-300 bg-white px-2.5 py-1 text-xs font-bold text-slate-700">
+                  {legDistanceLabel}
+                </span>
+              )
             )}
           </div>
 

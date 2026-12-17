@@ -13,12 +13,18 @@ import {
 import type { Order, PaymentMethod } from '@/types/database';
 import { formatCOP } from '@/lib/format';
 import { haversineDistanceKm } from '@/lib/geo';
+import {
+  formatRouteDistance,
+  formatRouteEta,
+  type StreetRouteSummary,
+} from '@/lib/streetRouting';
 
 interface IncomingOrderSheetProps {
   mode: 'auto_assigned' | 'manual_offer';
   order: Order;
   driverLat: number | null;
   driverLng: number | null;
+  routeSummary?: StreetRouteSummary | null;
   isNearestOffer?: boolean;
   remainingSeconds?: number;
   totalSeconds?: number;
@@ -57,6 +63,7 @@ export function IncomingOrderSheet({
   order,
   driverLat,
   driverLng,
+  routeSummary = null,
   isNearestOffer = false,
   remainingSeconds = 30,
   totalSeconds = 30,
@@ -186,10 +193,17 @@ export function IncomingOrderSheet({
                 Tarifa del envío
               </p>
             </div>
-            {distanceLabel && (
-              <span className="rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-sm font-black text-slate-900 shadow-2xs">
-                {distanceLabel}
+            {routeSummary ? (
+              <span className="rounded-xl border border-blue-200 bg-blue-50 px-3 py-1.5 text-sm font-black text-blue-950 shadow-2xs">
+                {formatRouteDistance(routeSummary.distanceMeters)} ·{' '}
+                {formatRouteEta(routeSummary.durationSeconds)}
               </span>
+            ) : (
+              distanceLabel && (
+                <span className="rounded-xl border border-slate-300 bg-white px-3 py-1.5 text-sm font-black text-slate-900 shadow-2xs">
+                  {distanceLabel}
+                </span>
+              )
             )}
           </div>
 
