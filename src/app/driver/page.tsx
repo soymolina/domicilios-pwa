@@ -90,6 +90,7 @@ import {
   DriverSideDrawer,
   type DriverDrawerView,
 } from '@/components/driver/DriverSideDrawer';
+import type { DriverRouteStage } from '@/components/driver/DriverLiveMap';
 import { IncomingOrderSheet } from '@/components/driver/IncomingOrderSheet';
 import { SlideToConfirm } from '@/components/driver/SlideToConfirm';
 
@@ -1956,6 +1957,15 @@ function DriverHomeWorkspace({
         ? 420
         : 125;
 
+  const driverRouteStage: DriverRouteStage =
+    showAutoAssignedSheet || showManualOfferSheet
+      ? 'preview'
+      : activeOrder?.status === 'picked_up'
+        ? 'to_delivery'
+        : activeOrder
+          ? 'to_pickup'
+          : 'preview';
+
   const mapBottomPaddingPx =
     measuredSheetHeight > 0
       ? measuredSheetHeight + 16
@@ -2181,6 +2191,7 @@ function DriverHomeWorkspace({
               driver={driver}
               livePosition={livePosition}
               focusOrder={focusOrder}
+              routeStage={driverRouteStage}
               pendingOrders={visibleFreeOrders}
               allOrders={orders}
               bottomPaddingPx={mapBottomPaddingPx}
@@ -2357,7 +2368,11 @@ function DriverHomeWorkspace({
                 {!activeSheetCollapsed && (
                   <>
                     <div className="max-h-[48dvh] overflow-y-auto px-4 pt-3 pb-2">
-                      <ActiveOrderView order={activeOrder} />
+                      <ActiveOrderView
+                        order={activeOrder}
+                        driverLat={currentDriverLat}
+                        driverLng={currentDriverLng}
+                      />
                     </div>
                     <div className="border-t border-slate-200 bg-white px-4 pt-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
                       <SlideToConfirm

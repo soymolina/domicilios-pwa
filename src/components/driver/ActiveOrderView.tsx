@@ -25,6 +25,8 @@ import { haversineDistanceKm } from '@/lib/geo';
 
 interface ActiveOrderViewProps {
   order: Order;
+  driverLat?: number | null;
+  driverLng?: number | null;
 }
 
 function getPaymentMethodBadge(method: PaymentMethod): {
@@ -50,7 +52,11 @@ function getPaymentMethodBadge(method: PaymentMethod): {
   }
 }
 
-export function ActiveOrderView({ order }: ActiveOrderViewProps) {
+export function ActiveOrderView({
+  order,
+  driverLat = null,
+  driverLng = null,
+}: ActiveOrderViewProps) {
   const isStepPickup = order.status === 'accepted';
   const paymentBadge = getPaymentMethodBadge(order.payment_method);
 
@@ -79,18 +85,38 @@ export function ActiveOrderView({ order }: ActiveOrderViewProps) {
       )
     : '';
 
-  const routeDistanceKm =
-    order.pickup_lat !== null &&
-    order.pickup_lng !== null &&
-    order.delivery_lat !== null &&
-    order.delivery_lng !== null
-      ? haversineDistanceKm(
-          order.pickup_lat,
-          order.pickup_lng,
-          order.delivery_lat,
-          order.delivery_lng
-        )
-      : null;
+  const hasDriverCoords =
+    typeof driverLat === 'number' &&
+    Number.isFinite(driverLat) &&
+    typeof driverLng === 'number' &&
+    Number.isFinite(driverLng);
+
+  const targetLat = isStepPickup ? order.pickup_lat : order.delivery_lat;
+  const targetLng = isStepPickup ? order.pickup_lng : order.delivery_lng;
+
+  const legDistanceLabel =
+    hasDriverCoords &&
+    typeof targetLat === 'number' &&
+    Number.isFinite(targetLat) &&
+    typeof targetLng === 'number' &&
+    Number.isFinite(targetLng)
+      ? `${isStepPickup ? 'A recogida' : 'A entrega'}: ${haversineDistanceKm(
+          driverLat,
+          driverLng,
+          targetLat,
+          targetLng
+        )} km`
+      : order.pickup_lat !== null &&
+          order.pickup_lng !== null &&
+          order.delivery_lat !== null &&
+          order.delivery_lng !== null
+        ? `Trayecto: ${haversineDistanceKm(
+            order.pickup_lat,
+            order.pickup_lng,
+            order.delivery_lat,
+            order.delivery_lng
+          )} km`
+        : null;
 
   return (
     <section
@@ -160,9 +186,9 @@ export function ActiveOrderView({ order }: ActiveOrderViewProps) {
                 {formatCOP(order.delivery_fee)}
               </p>
             </div>
-            {routeDistanceKm !== null && (
+            {legDistanceLabel && (
               <span className="rounded-xl border border-slate-300 bg-white px-2.5 py-1 text-xs font-bold text-slate-700">
-                Trayecto: {routeDistanceKm} km
+                {legDistanceLabel}
               </span>
             )}
           </div>
@@ -235,16 +261,6 @@ export function ActiveOrderView({ order }: ActiveOrderViewProps) {
                   <span>Navegar a Recogida</span>
                   <ExternalLink className="h-4 w-4 shrink-0 opacity-80" />
                 </a>
-              </div>
-
-              {/* Vista previa de hacia dónde va después */}
-              <div className="rounded-2xl border border-slate-300 bg-slate-50 px-3.5 py-3">
-                <p className="text-xs font-extrabold uppercase tracking-wider text-slate-500">
-                  Siguiente destino (Entrega)
-                </p>
-                <p className="mt-0.5 text-sm font-bold text-slate-800">
-                  {order.delivery_address}
-                </p>
               </div>
 
               {/* Contacto rápido con el cliente */}

@@ -35,10 +35,13 @@ ensureMapLibreWorker();
 const DRIVER_ROUTE_SOURCE_ID = 'nexa-driver-route-source';
 const DRIVER_ROUTE_LAYER_ID = 'nexa-driver-route-layer';
 
+export type DriverRouteStage = 'preview' | 'to_pickup' | 'to_delivery';
+
 interface DriverLiveMapProps {
   driver: Profile;
   livePosition: LivePosition | null;
   focusOrder: Order | null;
+  routeStage?: DriverRouteStage;
   pendingOrders: Order[];
   allOrders: Order[];
   bottomPaddingPx?: number;
@@ -175,11 +178,17 @@ function syncDriverRouteLayer(
   map: MapLibreMap,
   focusOrder: Order | null,
   driverPos: { lat: number; lng: number } | null,
+  routeStage: DriverRouteStage,
   isNight: boolean,
   forceStyleReady = false
 ): void {
   if (!forceStyleReady && !map.isStyleLoaded()) return;
 
+  const hasDriver = Boolean(
+    driverPos &&
+      Number.isFinite(driverPos.lat) &&
+      Number.isFinite(driverPos.lng)
+  );
   const hasPickup =
     focusOrder &&
     typeof focusOrder.pickup_lat === 'number' &&
@@ -194,22 +203,36 @@ function syncDriverRouteLayer(
     Number.isFinite(focusOrder.delivery_lng);
 
   const coordinates: [number, number][] = [];
-  if (hasPickup && hasDelivery && focusOrder) {
-    if (
-      driverPos &&
-      Number.isFinite(driverPos.lat) &&
-      Number.isFinite(driverPos.lng)
-    ) {
-      coordinates.push([driverPos.lng, driverPos.lat]);
+  if (focusOrder) {
+    if (routeStage === 'to_pickup') {
+      if (hasDriver && hasPickup && driverPos) {
+        coordinates.push([driverPos.lng, driverPos.lat]);
+        coordinates.push([
+          focusOrder.pickup_lng as number,
+          focusOrder.pickup_lat as number,
+        ]);
+      }
+    } else if (routeStage === 'to_delivery') {
+      if (hasDriver && hasDelivery && driverPos) {
+        coordinates.push([driverPos.lng, driverPos.lat]);
+        coordinates.push([
+          focusOrder.delivery_lng as number,
+          focusOrder.delivery_lat as number,
+        ]);
+      }
+    } else if (hasPickup && hasDelivery) {
+      if (hasDriver && driverPos) {
+        coordinates.push([driverPos.lng, driverPos.lat]);
+      }
+      coordinates.push([
+        focusOrder.pickup_lng as number,
+        focusOrder.pickup_lat as number,
+      ]);
+      coordinates.push([
+        focusOrder.delivery_lng as number,
+        focusOrder.delivery_lat as number,
+      ]);
     }
-    coordinates.push([
-      focusOrder.pickup_lng as number,
-      focusOrder.pickup_lat as number,
-    ]);
-    coordinates.push([
-      focusOrder.delivery_lng as number,
-      focusOrder.delivery_lat as number,
-    ]);
   }
 
   const lineColor = isNight ? '#34D399' : '#0F172A';
@@ -269,13 +292,14 @@ function computeFocusFitPadding(
   bottomPaddingPx: number
 ): { top: number; left: number; right: number; bottom: number } {
   const safeHeight = Math.max(320, containerHeight);
-  const maxBottom = Math.max(100, safeHeight - 200 - 64);
+  const topPadding = 76;
+  const maxBottom = Math.max(100, safeHeight - 105 - topPadding);
   const safeBottom = Math.max(
     80,
-    Math.min(Math.round(bottomPaddingPx), maxBottom)
+    Math.min(Math.round(bottomPaddingPx) + 12, maxBottom)
   );
   return {
-    top: 64,
+    top: topPadding,
     left: 28,
     right: 28,
     bottom: safeBottom,
@@ -286,6 +310,7 @@ export default function DriverLiveMap({
   driver,
   livePosition,
   focusOrder,
+  routeStage = 'preview',
   pendingOrders,
   allOrders,
   bottomPaddingPx = 140,
@@ -308,6 +333,7 @@ export default function DriverLiveMap({
   const mapThemeRef = useRef(mapTheme);
   const showHeatmapRef = useRef(showHeatmap);
   const focusOrderRef = useRef(focusOrder);
+  const routeStageRef = useRef<DriverRouteStage>(routeStage);
   const allOrdersRef = useRef(allOrders);
   const followingRef = useRef(following);
 
@@ -350,6 +376,9 @@ export default function DriverLiveMap({
   useEffect(() => {
     focusOrderRef.current = focusOrder;
   }, [focusOrder]);
+  useEffect(() => {
+    routeStageRef.current = routeStage;
+  }, [routeStage]);
   useEffect(() => {
     allOrdersRef.current = allOrders;
   }, [allOrders]);
@@ -394,6 +423,7 @@ export default function DriverLiveMap({
           map,
           focusOrderRef.current,
           currentCenterRef.current,
+          routeStageRef.current,
           mapThemeRef.current === 'night',
           true
         );
@@ -491,6 +521,7 @@ export default function DriverLiveMap({
 
     if (focusOrder) {
       if (
+        routeStage !== 'to_delivery' &&
         typeof focusOrder.pickup_lat === 'number' &&
         Number.isFinite(focusOrder.pickup_lat) &&
         typeof focusOrder.pickup_lng === 'number' &&
@@ -509,6 +540,7 @@ export default function DriverLiveMap({
       }
 
       if (
+        routeStage !== 'to_pickup' &&
         typeof focusOrder.delivery_lat === 'number' &&
         Number.isFinite(focusOrder.delivery_lat) &&
         typeof focusOrder.delivery_lng === 'number' &&
@@ -552,6 +584,7 @@ export default function DriverLiveMap({
         map,
         focusOrder,
         currentCenter,
+        routeStage,
         mapTheme === 'night',
         styleReadyRef.current
       );
@@ -566,9 +599,11 @@ export default function DriverLiveMap({
       // Se sincronizará automáticamente al disparar style.load
     }
 
-    // Encuadre automático de la ruta encima de la hoja inferior cuando cambia focusOrder o bottomPaddingPx
+    // Encuadre automático de la ruta encima de la hoja inferior cuando cambia focusOrder, etapa o bottomPaddingPx
     const paddedBucket = Math.round(bottomPaddingPx / 8) * 8;
-    const fitKey = focusOrder ? `${focusOrder.id}:${paddedBucket}` : null;
+    const fitKey = focusOrder
+      ? `${focusOrder.id}:${routeStage}:${paddedBucket}`
+      : null;
     if (!focusOrder) {
       lastFittedKeyRef.current = null;
     } else if (fitKey !== lastFittedKeyRef.current) {
@@ -584,6 +619,7 @@ export default function DriverLiveMap({
         pointCount += 1;
       }
       if (
+        routeStage !== 'to_delivery' &&
         typeof focusOrder.pickup_lat === 'number' &&
         Number.isFinite(focusOrder.pickup_lat) &&
         typeof focusOrder.pickup_lng === 'number' &&
@@ -593,6 +629,7 @@ export default function DriverLiveMap({
         pointCount += 1;
       }
       if (
+        routeStage !== 'to_pickup' &&
         typeof focusOrder.delivery_lat === 'number' &&
         Number.isFinite(focusOrder.delivery_lat) &&
         typeof focusOrder.delivery_lng === 'number' &&
@@ -619,6 +656,7 @@ export default function DriverLiveMap({
     }
   }, [
     focusOrder,
+    routeStage,
     pendingOrders,
     allOrders,
     showHeatmap,
@@ -640,6 +678,7 @@ export default function DriverLiveMap({
       bounds.extend([currentCenter.lng, currentCenter.lat]);
       points += 1;
       if (
+        routeStage !== 'to_delivery' &&
         typeof focusOrder.pickup_lat === 'number' &&
         typeof focusOrder.pickup_lng === 'number'
       ) {
@@ -647,6 +686,7 @@ export default function DriverLiveMap({
         points += 1;
       }
       if (
+        routeStage !== 'to_pickup' &&
         typeof focusOrder.delivery_lat === 'number' &&
         typeof focusOrder.delivery_lng === 'number'
       ) {
