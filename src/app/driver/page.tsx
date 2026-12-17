@@ -17,6 +17,7 @@ import {
   MapPin,
   Menu,
   Phone,
+  PowerOff,
   Radio,
   RefreshCw,
   ShieldCheck,
@@ -1006,6 +1007,7 @@ function DriverHomeWorkspace({
     syncSoundConfig();
     syncInactivityAndActivity();
 
+    void syncDriverOrdersAndOffers();
     void tickNearestOffers().then(() => {
       if (active) {
         void syncDriverOrdersAndOffers();
@@ -1080,9 +1082,24 @@ function DriverHomeWorkspace({
     syncSoundConfig,
   ]);
 
-  // Seguimiento GPS continuo + WakeLock mientras el repartidor esté conectado
+  const isSuspended = driver.is_active === false;
+
+  const activeOrder = useMemo(
+    () =>
+      orders.find(
+        (order) =>
+          order.driver_id === driver.id &&
+          (order.status === 'accepted' || order.status === 'picked_up')
+      ) ?? null,
+    [orders, driver.id]
+  );
+
+  const hasActiveOrder = Boolean(activeOrder);
+  const shouldTrackLiveGps = !isSuspended && (driver.is_online || hasActiveOrder);
+
+  // Seguimiento GPS continuo + WakeLock mientras el repartidor esté conectado o con pedido en curso
   useEffect(() => {
-    if (!driver.is_online || driver.is_active === false) {
+    if (!shouldTrackLiveGps) {
       return;
     }
 
@@ -1166,7 +1183,7 @@ function DriverHomeWorkspace({
       stopWatch?.();
       releaseWakeLock?.();
     };
-  }, [driver.id, driver.is_online, driver.is_active, setDriverSnapshot]);
+  }, [driver.id, shouldTrackLiveGps, setDriverSnapshot]);
 
   // Desconexión automática tras 2 horas conectado sin agarrar pedidos
   useEffect(() => {
@@ -1281,18 +1298,6 @@ function DriverHomeWorkspace({
     setDriverSnapshot,
     updatePresentedPrompt,
   ]);
-
-  const isSuspended = driver.is_active === false;
-
-  const activeOrder = useMemo(
-    () =>
-      orders.find(
-        (order) =>
-          order.driver_id === driver.id &&
-          (order.status === 'accepted' || order.status === 'picked_up')
-      ) ?? null,
-    [orders, driver.id]
-  );
 
   const freePendingOrders = useMemo(
     () =>
@@ -1485,13 +1490,21 @@ function DriverHomeWorkspace({
 
         await tickNearestOffers();
         await syncDriverOrdersAndOffers();
+        const hasCurrentActiveOrder = ordersRef.current.some(
+          (o) =>
+            o.driver_id === driver.id &&
+            (o.status === 'accepted' || o.status === 'picked_up')
+        );
         showToast(
-          coords.simulated
-            ? 'Conectado con mapa en vivo (GPS simulado).'
-            : 'Conectado con seguimiento GPS en vivo.'
+          hasCurrentActiveOrder
+            ? 'Conectado de nuevo. Al entregar este pedido recibirás más domicilios.'
+            : coords.simulated
+              ? 'Conectado con mapa en vivo (GPS simulado).'
+              : 'Conectado con seguimiento GPS en vivo.'
         );
       } else {
         void playConnectionTone(false);
+        stopNewOrderAlertLoop();
         updatePresentedPrompt(null);
         setPendingStartOrderId(null);
         const updated = await setDriverOnline(driver.id, false);
@@ -1507,7 +1520,16 @@ function DriverHomeWorkspace({
           setMyActivityRecord(rec);
         });
 
-        showToast('Te desconectaste. No recibirás nuevos pedidos.');
+        const hasCurrentActiveOrder = ordersRef.current.some(
+          (o) =>
+            o.driver_id === driver.id &&
+            (o.status === 'accepted' || o.status === 'picked_up')
+        );
+        showToast(
+          hasCurrentActiveOrder
+            ? 'Apagado para nuevos pedidos. Completa tu domicilio en curso.'
+            : 'Te desconectaste. No recibirás nuevos pedidos.'
+        );
       }
     } catch (err) {
       setCollisionAlert(
@@ -1929,7 +1951,11 @@ function DriverHomeWorkspace({
       setActiveSheetCollapsed(false);
       setStepBlockedPopup(null);
       void playStepSuccessTone();
-      showToast('¡Pedido entregado! Ya estás libre para nuevos domicilios.');
+      showToast(
+        driverRef.current.is_online
+          ? '¡Pedido entregado! Ya estás libre para nuevos domicilios.'
+          : '¡Pedido entregado! Quedaste desconectado y no recibirás más pedidos.'
+      );
       void syncDriverOrdersAndOffers();
     } catch (err) {
       const errMessage =
@@ -1943,6 +1969,9 @@ function DriverHomeWorkspace({
       setStatusUpdating(false);
     }
   };
+
+  const isOnlineMapHome =
+    activeView === 'home' && !isSuspended && (driver.is_online || hasActiveOrder);
 
   const handleContainerTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
     const touch = e.touches[0];
@@ -1959,7 +1988,7 @@ function DriverHomeWorkspace({
 
     const dx = touch.clientX - start.x;
     const dy = touch.clientY - start.y;
-    const isOnlineMap = driver.is_online && !isSuspended && activeView === 'home';
+    const isOnlineMap = isOnlineMapHome;
 
     if (dx > 55 && Math.abs(dy) < 50) {
       if (!isOnlineMap || start.x <= 52) {
@@ -2037,9 +2066,6 @@ function DriverHomeWorkspace({
       (activeOrder.status === 'accepted' ? 'picked_up' : 'delivered')
       ? stepBlockedPopup
       : null;
-
-  const isOnlineMapHome =
-    activeView === 'home' && driver.is_online && !isSuspended;
 
   useEffect(() => {
     if (!stepBlockedPopup || refreshingPopupGps) return;
@@ -2267,7 +2293,7 @@ function DriverHomeWorkspace({
               livePosition={livePosition}
               focusOrder={focusOrder}
               routeStage={driverRouteStage}
-              pendingOrders={visibleFreeOrders}
+              pendingOrders={driver.is_online ? visibleFreeOrders : []}
               allOrders={orders}
               bottomPaddingPx={mapBottomPaddingPx}
               controlsBottomPx={148}
@@ -2300,7 +2326,13 @@ function DriverHomeWorkspace({
             </button>
 
             <div className="pointer-events-auto flex min-w-0 items-center gap-1.5 rounded-full border border-slate-800/80 bg-slate-950/90 px-3 py-1.5 text-xs font-black text-white shadow-lg backdrop-blur-xs">
-              <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-400 animate-pulse" />
+              <span
+                className={`h-2 w-2 shrink-0 rounded-full ${
+                  driver.is_online
+                    ? 'bg-emerald-400 animate-pulse'
+                    : 'bg-amber-400'
+                }`}
+              />
               <span className="truncate">
                 {activeOrder
                   ? `En servicio ${activeOrder.order_code}${
@@ -2315,13 +2347,27 @@ function DriverHomeWorkspace({
             <button
               type="button"
               role="switch"
-              aria-checked={true}
-              aria-label="Desconectarme"
+              aria-checked={driver.is_online}
+              aria-label={
+                driver.is_online
+                  ? 'Desconectarme para no recibir más pedidos'
+                  : 'Conectarme para recibir nuevos pedidos'
+              }
               disabled={togglingOnline}
               onClick={() => void handleToggleConnection()}
-              className="pointer-events-auto relative inline-flex h-10 w-[68px] shrink-0 items-center rounded-full border-2 border-white bg-emerald-600 p-1 shadow-lg transition hover:bg-emerald-700 active:scale-95 disabled:opacity-60 cursor-pointer"
+              className={`pointer-events-auto relative inline-flex h-10 w-[68px] shrink-0 items-center rounded-full border-2 p-1 shadow-lg transition active:scale-95 disabled:opacity-60 cursor-pointer ${
+                driver.is_online
+                  ? 'border-white bg-emerald-600 hover:bg-emerald-700'
+                  : 'border-slate-800 bg-slate-200 hover:bg-slate-300'
+              }`}
             >
-              <span className="inline-block h-7 w-7 translate-x-7 transform rounded-full bg-white shadow-sm" />
+              <span
+                className={`inline-block h-7 w-7 transform rounded-full shadow-sm transition-transform ${
+                  driver.is_online
+                    ? 'translate-x-7 bg-white'
+                    : 'translate-x-0 bg-slate-900'
+                }`}
+              />
             </button>
           </div>
 
@@ -2347,53 +2393,6 @@ function DriverHomeWorkspace({
               </div>
             )}
 
-          {/* Alertas flotantes (colisión atómica o toast) */}
-          {(collisionAlert || feedbackToast) && (
-            <div className="pointer-events-none absolute inset-x-3 top-16 z-30 space-y-2">
-              {collisionAlert && (
-                <div
-                  role="alert"
-                  className="pointer-events-auto flex items-start justify-between gap-2 rounded-2xl border-2 border-red-600 bg-red-50/98 px-3.5 py-3 text-red-950 shadow-xl"
-                >
-                  <div className="flex items-start gap-2">
-                    <AlertCircle className="mt-0.5 h-5 w-5 shrink-0 text-red-600" />
-                    <p className="text-xs font-black leading-snug">
-                      {collisionAlert}
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setCollisionAlert(null)}
-                    aria-label="Cerrar alerta"
-                    className="rounded-lg p-0.5 text-red-700 hover:bg-red-100 cursor-pointer"
-                  >
-                    <X className="h-4 w-4" />
-                  </button>
-                </div>
-              )}
-
-              {feedbackToast && (
-                <div
-                  role="status"
-                  className="pointer-events-auto flex items-center justify-between gap-2 rounded-2xl border border-emerald-600 bg-white/95 px-3.5 py-2.5 text-xs font-black text-slate-900 shadow-lg backdrop-blur-xs"
-                >
-                  <div className="flex items-center gap-2">
-                    <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
-                    <span>{feedbackToast}</span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setFeedbackToast(null)}
-                    aria-label="Cerrar aviso"
-                    className="rounded-lg p-0.5 text-slate-500 hover:bg-slate-100 cursor-pointer"
-                  >
-                    <X className="h-3.5 w-3.5" />
-                  </button>
-                </div>
-              )}
-            </div>
-          )}
-
           {/* CAPA INFERIOR SOBRE EL MAPA */}
           <div ref={bottomSheetRef} className="absolute inset-x-0 bottom-0 z-20">
             {showAutoAssignedSheet && activeOrder ? (
@@ -2410,7 +2409,18 @@ function DriverHomeWorkspace({
                 }}
               />
             ) : activeOrder ? (
-              <div className="rounded-t-[28px] border-t border-slate-200 bg-white shadow-[0_-12px_36px_rgba(15,23,42,0.22)]">
+              <div className="overflow-hidden rounded-t-[28px] border-t border-slate-200 bg-white shadow-[0_-12px_36px_rgba(15,23,42,0.22)]">
+                {!driver.is_online && (
+                  <div
+                    role="status"
+                    className="flex items-center gap-1.5 border-b border-amber-300 bg-amber-50 px-4 py-2 text-[11px] font-extrabold text-amber-950"
+                  >
+                    <PowerOff className="h-3.5 w-3.5 shrink-0 text-amber-700" />
+                    <span className="truncate">
+                      Apagado · Termina este pedido y no recibirás más domicilios
+                    </span>
+                  </div>
+                )}
                 {/* Barra para alternar entre ver ruta o detalles del pedido */}
                 <div className="flex items-center justify-between gap-2 border-b border-slate-200 px-4 py-3">
                   <div className="min-w-0">
@@ -2668,11 +2678,63 @@ function DriverHomeWorkspace({
         </div>
       )}
 
+      {/* Alertas flotantes (colisión atómica o toast) */}
+      {(collisionAlert || feedbackToast) && (
+        <div
+          className={`pointer-events-none absolute inset-x-3 z-30 space-y-2 ${
+            isOnlineMapHome ? 'top-16' : 'top-[72px]'
+          }`}
+        >
+          {collisionAlert && (
+            <div
+              role="alert"
+              className="pointer-events-auto flex items-start justify-between gap-2 rounded-2xl border-2 border-red-600 bg-red-50/98 px-3.5 py-3 text-red-950 shadow-xl"
+            >
+              <div className="flex items-start gap-2">
+                <AlertCircle className="mt-0.5 h-5 w-5 shrink-0 text-red-600" />
+                <p className="text-xs font-black leading-snug">
+                  {collisionAlert}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCollisionAlert(null)}
+                aria-label="Cerrar alerta"
+                className="rounded-lg p-0.5 text-red-700 hover:bg-red-100 cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+          )}
+
+          {feedbackToast && (
+            <div
+              role="status"
+              className="pointer-events-auto flex items-center justify-between gap-2 rounded-2xl border border-emerald-600 bg-white/95 px-3.5 py-2.5 text-xs font-black text-slate-900 shadow-lg backdrop-blur-xs"
+            >
+              <div className="flex items-center gap-2">
+                <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" />
+                <span>{feedbackToast}</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setFeedbackToast(null)}
+                aria-label="Cerrar aviso"
+                className="rounded-lg p-0.5 text-slate-500 hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Menú lateral deslizable */}
       <DriverSideDrawer
         open={drawerOpen}
         onClose={() => setDrawerOpen(false)}
         driver={driver}
+        hasActiveOrder={hasActiveOrder}
         todayNetEarnings={dailySummary?.driver_net_earnings ?? 0}
         todayDeliveredCount={dailySummary?.delivered_count ?? 0}
         activeView={activeView}

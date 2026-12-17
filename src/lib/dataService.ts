@@ -658,6 +658,13 @@ export async function acceptOrder(
       };
     }
 
+    if (driver && !driver.is_online) {
+      return {
+        success: false,
+        message: 'Debes estar conectado para aceptar pedidos.',
+      };
+    }
+
     const order = state.orders.find((o) => o.id === orderId);
 
     if (!order || order.status !== 'pending') {
@@ -1464,6 +1471,13 @@ export async function setDriverOnline(
     }
 
     driver.is_online = isOnline;
+    if (!isOnline) {
+      state.offers.forEach((offer) => {
+        if (offer.driver_id === driverId && offer.status === 'offered') {
+          offer.status = 'expired';
+        }
+      });
+    }
     if (coords && Number.isFinite(coords.lat) && Number.isFinite(coords.lng)) {
       driver.last_lat = coords.lat;
       driver.last_lng = coords.lng;

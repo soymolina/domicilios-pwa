@@ -21,6 +21,7 @@ interface DriverSideDrawerProps {
   open: boolean;
   onClose: () => void;
   driver: Profile;
+  hasActiveOrder?: boolean;
   todayNetEarnings: number;
   todayDeliveredCount: number;
   activeView: DriverDrawerView;
@@ -42,6 +43,7 @@ export function DriverSideDrawer({
   open,
   onClose,
   driver,
+  hasActiveOrder = false,
   todayNetEarnings,
   todayDeliveredCount,
   activeView,
@@ -151,6 +153,11 @@ export function DriverSideDrawer({
               <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/20 border border-emerald-400/50 px-2.5 py-1 text-[11px] font-black text-emerald-300">
                 <span className="h-2 w-2 rounded-full bg-emerald-400 animate-pulse" />
                 Conectado en línea
+              </span>
+            ) : hasActiveOrder ? (
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-500/20 border border-amber-400/50 px-2.5 py-1 text-[11px] font-black text-amber-300">
+                <span className="h-2 w-2 rounded-full bg-amber-400" />
+                En servicio · Sin más pedidos
               </span>
             ) : (
               <span className="inline-flex items-center gap-1.5 rounded-full bg-slate-800 px-2.5 py-1 text-[11px] font-black text-slate-300">

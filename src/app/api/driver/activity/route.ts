@@ -320,6 +320,7 @@ export async function POST(request: Request) {
       }
 
       if (action === 'offline_self') {
+        await expireOfferedForDrivers(adminClient, [driverId]);
         activityMap[driverId] = {
           online_since: null,
           disconnected_at: prev?.disconnected_at ?? null,

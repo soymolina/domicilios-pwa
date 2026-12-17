@@ -249,7 +249,11 @@ export default function AdminLiveMapPage() {
                           }`}
                         >
                           {isBusy
-                            ? `En curso ${activeOrd?.order_code}`
+                            ? `En curso ${activeOrd?.order_code}${
+                                !driver.is_online && driver.is_active !== false
+                                  ? ' · Off al terminar'
+                                  : ''
+                              }`
                             : isOnline
                               ? '● Conectado'
                               : '○ Desconectado'}

@@ -312,8 +312,10 @@ export default function AdminLiveFleetMap({
     markersRef.current = [];
 
     drivers.forEach((driver) => {
+      const activeOrd = activeOrdersByDriver.get(driver.id);
+      const isBusy = Boolean(activeOrd);
       if (
-        !driver.is_online ||
+        (!driver.is_online && !isBusy) ||
         typeof driver.last_lat !== 'number' ||
         !Number.isFinite(driver.last_lat) ||
         typeof driver.last_lng !== 'number' ||
@@ -322,8 +324,6 @@ export default function AdminLiveFleetMap({
         return;
       }
 
-      const activeOrd = activeOrdersByDriver.get(driver.id);
-      const isBusy = Boolean(activeOrd);
       const isFollowed = driver.id === followedDriverId;
       const shortName =
         driver.vehicle_plate || driver.full_name.split(' ')[0] || 'Moto';
@@ -331,7 +331,11 @@ export default function AdminLiveFleetMap({
         ? `${shortName} · ${activeOrd.order_code}`
         : shortName;
       const titleText = `${driver.full_name} · ${
-        isBusy ? `En curso (${activeOrd?.order_code})` : 'Disponible'
+        isBusy
+          ? `En curso (${activeOrd?.order_code})${
+              !driver.is_online ? ' · Apagado al finalizar' : ''
+            }`
+          : 'Disponible'
       }`;
 
       const el = createDriverLivePill({
@@ -457,7 +461,7 @@ export default function AdminLiveFleetMap({
 
     const onlineCoords = drivers.filter(
       (d) =>
-        d.is_online &&
+        (d.is_online || activeOrdersByDriver.has(d.id)) &&
         typeof d.last_lat === 'number' &&
         Number.isFinite(d.last_lat) &&
         typeof d.last_lng === 'number' &&

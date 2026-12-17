@@ -1073,6 +1073,11 @@ export function DriversRealtimePanel({
                         En servicio ({currentOrder?.order_code})
                       </span>
                     )}
+                    {state === 'busy' && !driver.is_online && !isSuspended && (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold bg-slate-100 text-slate-700 border border-slate-300">
+                        Se desconecta al terminar
+                      </span>
+                    )}
                     {state === 'offline' && (
                       <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-bold bg-slate-200 text-slate-700 border border-slate-300">
                         <span className="w-2 h-2 rounded-full bg-slate-500" />
@@ -1239,7 +1244,7 @@ export function DriversRealtimePanel({
                       'Sin reporte GPS'
                     )}
                   </span>
-                  {driver.is_online &&
+                  {(driver.is_online || Boolean(currentOrder)) &&
                     driver.last_lat !== null &&
                     driver.last_lng !== null && (
                       <Link
